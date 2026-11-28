@@ -295,6 +295,13 @@ def png_for(path) -> Path:
     return Path(path).with_suffix(".png")
 
 
+def _companions(path, entries) -> tuple[Path, Path]:
+    """Choose actual companion names from one capture's inventory entries."""
+    png = next((p for p in entries if p.suffix.lower() == '.png'), png_for(path))
+    editable = next((p for p in entries if p.suffix.lower() == EDITABLE), editable_for(path))
+    return png, editable
+
+
 def _without_extended_prefix(path: str) -> str:
     """Remove Windows' extended path prefix by text, on any system."""
     if path[:8].upper() == "\\\\?\\UNC\\":
@@ -1459,9 +1466,7 @@ class RecentStore:
     def companions(self, path) -> tuple[Path, Path]:
         """Use actual names on case-sensitive volumes too."""
         entries = self._inventory().get(Path(path).stem.casefold(), [])
-        png = next((p for p in entries if p.suffix.lower() == '.png'), png_for(path))
-        editable = next((p for p in entries if p.suffix.lower() == EDITABLE), editable_for(path))
-        return png, editable
+        return _companions(path, entries)
 
     def source_entries(self) -> list[Path]:
         """Actual source names for the Save guard; listing errors propagate.
@@ -2364,13 +2369,14 @@ def _one_line(e: Exception) -> str:
     return " ".join(str(text).split())
 
 
-def thumbnail(path: Path, size: QSize = THUMB, dpr: float = 1.0) -> QPixmap:
+def thumbnail(path: Path, size: QSize = THUMB, dpr: float = 1.0, *, entries=None) -> QPixmap:
     """The capture scaled into a 16:9 box on a light ground (letterboxed):
     from its `.annotshot` (with the edits) when there is one, else the PNG;
     an empty pixmap when neither can be read."""
     box = QSize(round(size.width() * dpr), round(size.height() * dpr))
     try:
-        _, editable = RecentStore(lambda: Path(path).parent).companions(path)
+        _, editable = (RecentStore(lambda: Path(path).parent).companions(path)
+                       if entries is None else _companions(path, entries))
     except OSError:
         return QPixmap()
     img = rendered(editable) if editable.is_file() else QImage()
@@ -2864,11 +2870,16 @@ class RecentPane(QDockWidget):
         keep = dict(self._thumbs) if searching else {}
         small = QFont(self.list.font())
         small.setPixelSize(round(11 * theme.ui_scale()))
+        try:
+            groups = self.store._inventory()
+        except OSError:
+            groups = None
         for path in files:
             # Matching is metadata-only; delivered results use the same
             # preview and corrupt-base fallback as the ordinary list.
-            key = _thumb_key(path)
-            pm = (self._thumbs.get(key) or thumbnail(path, THUMB, dpr)) if key else QPixmap()
+            entries = groups.get(Path(path).stem.casefold(), []) if groups is not None else []
+            key = _thumb_key(path, entries=entries) if groups is not None else None
+            pm = (self._thumbs.get(key) or thumbnail(path, THUMB, dpr, entries=entries)) if key else QPixmap()
             if not pm.isNull():
                 keep[key] = pm
             elif not searching:
@@ -3057,11 +3068,12 @@ def _mtime(path: Path) -> int:
         return 0
 
 
-def _thumb_key(path: Path) -> tuple | None:
+def _thumb_key(path: Path, *, entries=None) -> tuple | None:
     """A thumbnail is drawn again only when one of the capture's two files
     changed (the editable's mtime moves with every autosave)."""
     try:
-        source, companion = RecentStore(lambda: Path(path).parent).companions(path)
+        source, companion = (RecentStore(lambda: Path(path).parent).companions(path)
+                             if entries is None else _companions(path, entries))
     except OSError:
         return None
     png, editable = _mtime(source), _mtime(companion)

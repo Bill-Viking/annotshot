@@ -28,7 +28,7 @@ def settle(qapp, pane=None):
             qapp.processEvents()
             return
         assert time.monotonic() < deadline, 'Find did not settle in 5 seconds'
-        QTest.qWait(5)
+        time.sleep(0.005)
 
 
 @pytest.fixture
