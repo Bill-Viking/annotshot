@@ -1,8 +1,8 @@
-"""s63: real Windows Quit and clipboard persistence, observed after child exit.
+"""s64 probe 13: outside readers of each Windows clipboard picture format.
 
 Place this file at the repository root; TC_SRC is an optional source override.
 Run: python -X faulthandler quit-proof-windows.py --drive
-The driver runs mark, foreign and wait twice, with private profiles and ini files.
+The driver runs wait, mark, wait-clear and wait-flush once, with private profiles.
 Do not run on the owner's Mac: this proof deliberately replaces the clipboard.
 """
 import argparse
@@ -17,7 +17,22 @@ import subprocess
 import sys
 import tempfile
 import time
-import uuid
+
+
+def short_error(error):
+    message = " ".join(str(error).split())[:120]
+    return f"ERR:{type(error).__name__}:{message}"
+
+
+def outside_line(case, tag, route, fmt, pixel=None, error=None):
+    if error is not None:
+        verdict, px = short_error(error), "-"
+    else:
+        pixel = tuple(pixel[:3])
+        px = "(%d,%d,%d)" % pixel
+        verdict = ("MARKED" if pixel == (229, 57, 53) else
+                   "UNMARKED" if pixel == (32, 96, 192) else "OTHER")
+    return f"OUT case={case} tag={tag} route={route} fmt={fmt} px={px} verdict={verdict}"
 
 
 def powershell(command, env):
@@ -28,35 +43,260 @@ def powershell(command, env):
          "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
          + command],
         env=env, check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        encoding="utf-8-sig", errors="replace", timeout=15,
+        encoding="utf-8-sig", errors="replace", timeout=10,
     ).stdout
 
 
-def put_text(env):
-    powershell("Set-Clipboard -Value $env:TC_TOKEN", env)
-
-
-def read_clipboard(env, png):
-    read_env = dict(env, TC_CLIP_PNG=str(png))
-    raw = powershell(r"""
+def dotnet_read(env):
+    return powershell(r"""
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $image = [System.Windows.Forms.Clipboard]::GetImage()
-if ($null -ne $image) {
-    try {
-        $image.Save($env:TC_CLIP_PNG, [System.Drawing.Imaging.ImageFormat]::Png)
-        @{kind='picture'; width=$image.Width; height=$image.Height} | ConvertTo-Json -Compress
-    } finally { $image.Dispose() }
-} elseif ([System.Windows.Forms.Clipboard]::ContainsText()) {
-    @{kind='text'; text=[System.Windows.Forms.Clipboard]::GetText()} | ConvertTo-Json -Compress
-} else {
-    @{kind='empty'} | ConvertTo-Json -Compress
-}
-""", read_env)
-    result = json.loads(raw)
-    if result.get("kind") not in ("picture", "text", "empty"):
-        raise ValueError("unrecognized clipboard result: " + raw)
-    return result
+if ($null -eq $image) { throw 'GetImage returned no image' }
+try {
+    $p = $image.GetPixel(30, 30)
+    $v = 'OTHER'
+    if ($p.R -eq 229 -and $p.G -eq 57 -and $p.B -eq 53) { $v = 'MARKED' }
+    elseif ($p.R -eq 32 -and $p.G -eq 96 -and $p.B -eq 192) { $v = 'UNMARKED' }
+    'OUT case={0} tag={1} route=dotnet fmt=GetImage px=({2},{3},{4}) verdict={5}' -f `
+        $env:TC_CASE,$env:TC_TAG,$p.R,$p.G,$p.B,$v
+} finally { $image.Dispose() }
+""", env)
+
+
+def dib_pixel(data):
+    """Make a BMP file header; masks in V4/V5 already live inside biSize."""
+    import io
+    import struct
+    from PIL import Image
+    size, = struct.unpack_from("<I", data)
+    if size == 12:  # BITMAPCOREHEADER has RGBTRIPLE palette entries.
+        bits, = struct.unpack_from("<H", data, 10)
+        palette, masks = (1 << bits) if bits <= 8 else 0, 0
+        offset = size + 3 * palette
+    elif 40 <= size <= len(data):
+        bits, = struct.unpack_from("<H", data, 14)
+        compression, = struct.unpack_from("<I", data, 16)
+        used, = struct.unpack_from("<I", data, 32)
+        # A 40-byte header stores BI_BITFIELDS masks AFTER the header.
+        # Extended headers (52/56/108/124 bytes) include their masks.
+        masks = (12 if compression == 3 else 16 if compression == 6 else 0)
+        if size != 40:
+            masks = 0
+        palette = used or ((1 << bits) if bits <= 8 else 0)
+        offset = size + masks + 4 * palette
+        if size >= 124:
+            profile_at, profile_size = struct.unpack_from("<II", data, 112)
+            # Packed V5 DIBs may put a profile between palette and pixels.
+            # A profile after the pixels must not move the pixel offset.
+            if profile_size and profile_at == offset:
+                offset += profile_size
+    else:
+        raise ValueError(f"unsupported DIB header size {size}")
+    if offset >= len(data):
+        raise ValueError(f"DIB pixel offset {offset} outside {len(data)} bytes")
+    header = struct.pack("<2sIHHI", b"BM", 14 + len(data), 0, 0, 14 + offset)
+    with Image.open(io.BytesIO(header + data)) as image:
+        return image.convert("RGB").getpixel((30, 30))
+
+
+def raw_read(case, tag):
+    """No Qt in this process: Win32 via ctypes, Pillow only for byte decoding."""
+    import io
+    from ctypes import wintypes as wt
+    from PIL import Image
+    user = ctypes.WinDLL("user32", use_last_error=True)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+
+    def bind(dll, name, args, result):
+        fn = getattr(dll, name)
+        fn.argtypes, fn.restype = args, result
+        return fn
+
+    open_clip = bind(user, "OpenClipboard", [wt.HWND], wt.BOOL)
+    close_clip = bind(user, "CloseClipboard", [], wt.BOOL)
+    sequence = bind(user, "GetClipboardSequenceNumber", [], wt.DWORD)
+    enum = bind(user, "EnumClipboardFormats", [wt.UINT], wt.UINT)
+    format_name = bind(user, "GetClipboardFormatNameW",
+                       [wt.UINT, wt.LPWSTR, ctypes.c_int], ctypes.c_int)
+    get_data = bind(user, "GetClipboardData", [wt.UINT], wt.HANDLE)
+    lock = bind(kernel, "GlobalLock", [wt.HGLOBAL], ctypes.c_void_p)
+    unlock = bind(kernel, "GlobalUnlock", [wt.HGLOBAL], wt.BOOL)
+    global_size = bind(kernel, "GlobalSize", [wt.HGLOBAL], ctypes.c_size_t)
+    get_object = bind(gdi, "GetObjectW", [wt.HANDLE, ctypes.c_int, ctypes.c_void_p],
+                      ctypes.c_int)
+    create_dc = bind(gdi, "CreateCompatibleDC", [wt.HDC], wt.HDC)
+    delete_dc = bind(gdi, "DeleteDC", [wt.HDC], wt.BOOL)
+    get_bits = bind(gdi, "GetDIBits", [wt.HDC, wt.HBITMAP, wt.UINT, wt.UINT,
+                                      ctypes.c_void_p, ctypes.c_void_p, wt.UINT],
+                    ctypes.c_int)
+
+    class Bitmap(ctypes.Structure):
+        _fields_ = [("kind", wt.LONG), ("width", wt.LONG), ("height", wt.LONG),
+                    ("stride", wt.LONG), ("planes", wt.WORD), ("bits", wt.WORD),
+                    ("data", ctypes.c_void_p)]
+
+    class BitmapInfo(ctypes.Structure):
+        _fields_ = [("size", wt.DWORD), ("width", wt.LONG), ("height", wt.LONG),
+                    ("planes", wt.WORD), ("bits", wt.WORD),
+                    ("compression", wt.DWORD), ("image_size", wt.DWORD),
+                    ("xppm", wt.LONG), ("yppm", wt.LONG),
+                    ("used", wt.DWORD), ("important", wt.DWORD),
+                    ("colors", wt.DWORD * 3)]
+
+    def bitmap_pixel(handle):
+        bitmap = Bitmap()
+        if not get_object(handle, ctypes.sizeof(bitmap), ctypes.byref(bitmap)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        width, height = bitmap.width, abs(bitmap.height)
+        if width <= 30 or height <= 30:
+            raise ValueError(f"bitmap too small: {width}x{height}")
+        info = BitmapInfo()
+        info.size, info.width, info.height = 40, width, -height
+        info.planes, info.bits = 1, 32  # BI_RGB, 32-bit, top-down BGRA.
+        info.image_size = width * height * 4
+        buffer = ctypes.create_string_buffer(info.image_size)
+        dc = create_dc(None)
+        if not dc:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            rows = get_bits(dc, handle, 0, height, buffer, ctypes.byref(info), 0)
+            if rows != height:
+                raise OSError(f"GetDIBits returned {rows}/{height} rows")
+            offset = (30 * width + 30) * 4
+            b, g, r = buffer.raw[offset:offset + 3]
+            return r, g, b
+        finally:
+            delete_dc(dc)
+
+    def bytes_for(handle):
+        size = global_size(handle)
+        if not size:
+            raise ctypes.WinError(ctypes.get_last_error())
+        address = lock(handle)
+        if not address:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return ctypes.string_at(address, size)
+        finally:
+            unlock(handle)  # Clipboard owns the handle: never free it.
+
+    standards = {1: "CF_TEXT", 2: "CF_BITMAP", 3: "CF_METAFILEPICT",
+                 4: "CF_SYLK", 5: "CF_DIF", 6: "CF_TIFF", 7: "CF_OEMTEXT",
+                 8: "CF_DIB", 9: "CF_PALETTE", 10: "CF_PENDATA",
+                 11: "CF_RIFF", 12: "CF_WAVE", 13: "CF_UNICODETEXT",
+                 14: "CF_ENHMETAFILE", 15: "CF_HDROP", 16: "CF_LOCALE",
+                 17: "CF_DIBV5", 0x80: "CF_OWNERDISPLAY",
+                 0x81: "CF_DSPTEXT", 0x82: "CF_DSPBITMAP",
+                 0x83: "CF_DSPMETAFILEPICT", 0x8e: "CF_DSPENHMETAFILE"}
+    opened = False
+    try:
+        # Initial attempt plus at most ten 50 ms retries, all in this process.
+        for attempt in range(11):
+            if open_clip(None):
+                opened = True
+                break
+            if attempt < 10:
+                time.sleep(0.05)
+        if not opened:
+            raise ctypes.WinError(ctypes.get_last_error())
+        initial_sequence = sequence()
+        formats, fmt = [], 0
+        while True:
+            ctypes.set_last_error(0)
+            fmt = enum(fmt)
+            if not fmt:
+                if ctypes.get_last_error():
+                    raise ctypes.WinError(ctypes.get_last_error())
+                break
+            name = ctypes.create_unicode_buffer(256)
+            length = format_name(fmt, name, len(name))
+            label = name.value if length else standards.get(fmt, f"FORMAT_{fmt}")
+            formats.append((fmt, label))
+        print(f"RAW case={case} tag={tag} sequence={initial_sequence} "
+              f"formats={json.dumps(formats, ensure_ascii=True)}", flush=True)
+        targets = [(fmt, label) for fmt, label in formats
+                   if fmt in (2, 8, 17) or label in ("PNG", "image/png")]
+        if not targets:
+            raise ValueError("no requested image format is present")
+        for fmt, label in targets:
+            try:
+                handle = get_data(fmt)
+                if not handle:
+                    raise ctypes.WinError(ctypes.get_last_error())
+                if fmt == 2:
+                    pixel = bitmap_pixel(handle)
+                else:
+                    data = bytes_for(handle)
+                    if fmt in (8, 17):
+                        pixel = dib_pixel(data)
+                    else:
+                        with Image.open(io.BytesIO(data)) as image:
+                            pixel = image.convert("RGB").getpixel((30, 30))
+                print(outside_line(case, tag, "raw", label, pixel), flush=True)
+            except Exception as error:
+                print(outside_line(case, tag, "raw", label, error=error), flush=True)
+    finally:
+        if opened:
+            close_clip()
+
+
+def qt_read(case, tag):
+    from PySide6.QtGui import QGuiApplication
+    app = QGuiApplication(["outside-clipboard-reader"])
+    clipboard = app.clipboard()
+    image = clipboard.image()
+    mime = clipboard.mimeData()
+    print(f"QT case={case} tag={tag} "
+          f"formats={json.dumps(mime.formats() if mime else [], ensure_ascii=True)}",
+          flush=True)
+    if image.isNull() or image.width() <= 30 or image.height() <= 30:
+        raise ValueError("Qt clipboard image missing or too small")
+    print(outside_line(case, tag, "qt", "image", image.pixelColor(30, 30).getRgb()),
+          flush=True)
+
+
+def outside_read(tag, *, case, env, summary, child=None):
+    """DRIVER only; each route owns a fresh process and a ten-second deadline."""
+    read_env = dict(env, TC_CASE=case, TC_TAG=tag)
+    for route in ("dotnet", "raw", "qt"):
+        try:
+            if child is not None and child.poll() is not None:
+                raise RuntimeError("owner exited before live read")
+            if route == "dotnet":
+                output = dotnet_read(read_env)
+            else:
+                output = subprocess.run(
+                    [sys.executable, "-X", "faulthandler", str(Path(__file__).resolve()),
+                     "--read", route], env=read_env, check=True,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    encoding="utf-8-sig", errors="replace", timeout=10,
+                ).stdout
+            if child is not None and child.poll() is not None:
+                raise RuntimeError("owner exited during live read")
+            lines = output.splitlines()
+            if not any(line.startswith("OUT ") for line in lines):
+                raise ValueError("reader produced no OUT record")
+            for line in lines:
+                print(line, flush=True)
+                if line.startswith("OUT "):
+                    summary.append(line)
+        except Exception as error:
+            if (isinstance(error, (subprocess.CalledProcessError,
+                                   subprocess.TimeoutExpired)) and error.stdout
+                    and (child is None or child.poll() is None)):
+                # Keep any per-format measurements made before a reader failed.
+                partial = error.stdout
+                if isinstance(partial, bytes):
+                    partial = partial.decode("utf-8-sig", errors="replace")
+                for line in partial.splitlines():
+                    print(line, flush=True)
+                    if line.startswith("OUT "):
+                        summary.append(line)
+            line = outside_line(case, tag, route, "reader", error=error)
+            print(line, flush=True)
+            summary.append(line)
 
 
 def profile_env(folder):
@@ -75,160 +315,96 @@ def profile_env(folder):
     return env
 
 
-def rgb_difference(expected, actual):
-    # Pillow reads pixels without a QApplication or a Qt clipboard owner.
-    # RGB bytes ignore alpha and dots-per-metre metadata; never use QImage ==.
-    from PIL import Image
-    with Image.open(expected) as source, Image.open(actual) as observed:
-        if source.size != observed.size:
-            return "-", f"SIZE: expected={source.size} observed={observed.size}"
-        width = source.width
-        left = source.convert("RGB").tobytes()
-        right = observed.convert("RGB").tobytes()
-    count, first = 0, None
-    for offset in range(0, len(left), 3):
-        if left[offset:offset + 3] != right[offset:offset + 3]:
-            count += 1
-            if first is None:
-                pixel = offset // 3
-                first = (
-                    f"FIRST DIFFERING PIXEL: x={pixel % width} y={pixel // width} "
-                    f"expected RGB={tuple(left[offset:offset + 3])} "
-                    f"observed RGB={tuple(right[offset:offset + 3])}"
-                )
-    return count, first
-
-
-def clipboard_formats(env):
-    return powershell(r"""
-Add-Type -AssemblyName System.Windows.Forms
-$data = [System.Windows.Forms.Clipboard]::GetDataObject()
-$formats = @()
-if ($null -ne $data) { $formats = @($data.GetFormats()) }
-ConvertTo-Json -InputObject $formats -Compress
-""", env).strip()
+def print_summary(records):
+    print("SUMMARY BEGIN", flush=True)
+    # Ten checkpoints can expose five raw formats each: 70 OUT records plus
+    # COPY/HRESULT records. Preserve every record; if necessary put two or more
+    # complete records on a physical line so the whole block is <=70 lines.
+    width = max(1, (len(records) + 67) // 68)
+    for offset in range(0, len(records), width):
+        print(" | ".join(records[offset:offset + width]), flush=True)
+    print("SUMMARY END", flush=True)
 
 
 def drive():
-    print("SESSIONNAME=" + os.environ.get("SESSIONNAME", ""), flush=True)
+    summary = []
     try:
-        running = powershell(
-            "[bool](Get-Process -Name rdpclip -ErrorAction SilentlyContinue)",
-            os.environ.copy()).strip()
-        print("rdpclip.exe=" + running, flush=True)
-    except (OSError, subprocess.SubprocessError) as error:
-        print(f"rdpclip.exe=ERR:{type(error).__name__}: {error}", flush=True)
-    all_passed = True
-    with tempfile.TemporaryDirectory(prefix="annotshot-s63-") as scratch:
-        root = Path(scratch)
-        env = profile_env(root / "preflight")
-        env["TC_TOKEN"] = "s63 preflight " + uuid.uuid4().hex
+        print("SESSIONNAME=" + os.environ.get("SESSIONNAME", ""), flush=True)
         try:
-            put_text(env)
-            observed = read_clipboard(env, root / "preflight.png")
-            if observed.get("kind") != "text" or observed.get("text") != env["TC_TOKEN"]:
-                raise RuntimeError("clipboard text did not round-trip")
-        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
-            print(f"Preflight: {error}", flush=True)
-            print("CLIPBOARD: UNAVAILABLE", flush=True)
-            print("QUIT PROOF: INCONCLUSIVE", flush=True)
-            return 0
-
-        for case in ("mark", "foreign", "wait"):
-            for run in (1, 2):
-                folder = root / f"{case}-{run}"
+            running = powershell(
+                "[bool](Get-Process -Name rdpclip -ErrorAction SilentlyContinue)",
+                os.environ.copy()).strip()
+            print("rdpclip.exe=" + running, flush=True)
+        except Exception as error:
+            print("rdpclip.exe=" + short_error(error), flush=True)
+        with tempfile.TemporaryDirectory(prefix="annotshot-s64-probe13-") as scratch:
+            root = Path(scratch)
+            for case in ("wait", "mark", "wait-clear", "wait-flush"):
+                folder = root / case
                 env = profile_env(folder)
-                env.update(TC_OUT=str(folder), TC_INI=str(folder / "run.ini"),
-                           TC_TOKEN=f"s63 copied elsewhere {uuid.uuid4().hex}")
-                output, details = "", []
-                timed_out = False
-                live_observed, live_png, live_ok = None, folder / "live.png", False
-                live_differing, live_detail, live_matches = "-", None, False
-                # An output file avoids pipe-buffer deadlock. Reserve five of
-                # the 60 seconds for killing/reaping a hung interpreter.
-                with (folder / "child-output.txt").open("w", encoding="utf-8") as stream:
-                    started = time.monotonic()
-                    child = subprocess.Popen(
-                        [sys.executable, "-X", "faulthandler", str(Path(__file__).resolve()),
-                         "--case", case], env=env, stdout=stream, stderr=subprocess.STDOUT,
-                    )
-                    if case == "wait":
-                        # ASSUMES: ready is written after the 600 ms snap; the
-                        # child keeps pumping Qt events until our read finishes.
-                        # Missing ready or an early exit fails, never reads stale.
+                env.update(TC_OUT=str(folder), TC_INI=str(folder / "run.ini"))
+                child = None
+                try:
+                    # A file avoids deadlock from verbose Qt diagnostics.
+                    with (folder / "child-output.txt").open("w", encoding="utf-8") as stream:
+                        started = time.monotonic()
+                        child = subprocess.Popen(
+                            [sys.executable, "-X", "faulthandler",
+                             str(Path(__file__).resolve()), "--case", case],
+                            env=env, stdout=stream, stderr=subprocess.STDOUT,
+                        )
+                        if case.startswith("wait"):
+                            for tag, ready_name, done_name in (
+                                ("first", "capture-ready", "first-read-done"),
+                                ("live", "wait-ready", "wait-read-done"),
+                            ):
+                                try:
+                                    ready = folder / ready_name
+                                    deadline = min(started + 85, time.monotonic() + 20)
+                                    while (not ready.exists() and child.poll() is None
+                                           and time.monotonic() < deadline):
+                                        time.sleep(0.02)
+                                    if not ready.exists() or child.poll() is not None:
+                                        raise RuntimeError(f"no live {tag} checkpoint")
+                                    outside_read(tag, case=case, env=env,
+                                                 summary=summary, child=child)
+                                except Exception as error:
+                                    # Every missing checkpoint gets one ERR per route.
+                                    for route in ("dotnet", "raw", "qt"):
+                                        line = outside_line(case, tag, route, "reader",
+                                                            error=error)
+                                        print(line, flush=True)
+                                        summary.append(line)
+                                finally:
+                                    (folder / done_name).touch()
                         try:
-                            ready = folder / "wait-ready"
-                            deadline = started + 20
-                            while (not ready.exists() and child.poll() is None
-                                   and time.monotonic() < deadline):
-                                time.sleep(0.02)
-                            if not ready.exists() or child.poll() is not None:
-                                raise RuntimeError("no live wait checkpoint")
-                            live_observed = read_clipboard(env, live_png)
-                            if live_observed["kind"] == "picture":
-                                live_differing, live_detail = rgb_difference(
-                                    folder / "wait-expected.png", live_png)
-                                live_matches = live_differing == 0
-                            live_ok = child.poll() is None
-                            print(f"WAIT LIVE run {run}: child_alive={live_ok} "
-                                  f"clipboard={live_observed} "
-                                  f"differing_pixels={live_differing} "
-                                  f"RESULT: {'PASS' if live_ok and live_matches else 'FAIL'}",
-                                  flush=True)
-                        except (OSError, ValueError, RuntimeError,
-                                subprocess.SubprocessError) as error:
-                            details.append(f"WAIT LIVE CHECK ERROR: {error}")
-                        finally:
-                            (folder / "wait-read-done").touch()
-                    try:
-                        code = child.wait(timeout=max(0.01, 55 - (time.monotonic() - started)))
-                    except subprocess.TimeoutExpired:
-                        timed_out = True
+                            code = child.wait(timeout=max(
+                                0.01, 95 - (time.monotonic() - started)))
+                        except subprocess.TimeoutExpired:
+                            child.kill()
+                            code = child.wait(timeout=5)
+                            print(f"CHILD case={case} timeout=killed", flush=True)
+                    output = (folder / "child-output.txt").read_text(
+                        encoding="utf-8", errors="replace")
+                    print(f"CHILD OUTPUT case={case} (whole):", flush=True)
+                    print(output, end="" if output.endswith("\n") else "\n", flush=True)
+                    summary.extend(line for line in output.splitlines()
+                                   if line.startswith(("COPY ", "HRESULT ")))
+                    print(f"CHILD case={case} exit={code} "
+                          f"hex=0x{code & 0xffffffff:08x}", flush=True)
+                    outside_read("exit", case=case, env=env, summary=summary)
+                except Exception as error:
+                    # Never leave an owner running into the next case's capture.
+                    if child is not None and child.poll() is None:
                         child.kill()
-                        code = child.wait(timeout=5)  # reap before any clipboard read
-                        details.append("CHILD TIMEOUT: killed after 55 seconds")
-                output = (folder / "child-output.txt").read_text(encoding="utf-8", errors="replace")
-                print(f"CHILD OUTPUT {case} run {run} (whole):", flush=True)
-                print(output, end="" if output.endswith("\n") else "\n", flush=True)
-                clipboard, differing, matches = "empty", "-", False
-                # Format diagnostics always run after the interpreter exits.
-                try:
-                    print(f"CLIPBOARD FORMATS after exit {case} run {run}: "
-                          + clipboard_formats(env), flush=True)
-                except (OSError, subprocess.SubprocessError) as error:
-                    details.append(f"CLIPBOARD FORMATS ERROR: {error}")
-                try:
-                    png = live_png if case == "wait" else folder / "clipboard.png"
-                    observed = (live_observed if case == "wait"
-                                else read_clipboard(env, png))
-                    if observed is None:
-                        raise ValueError("no live clipboard reading")
-                    clipboard = observed["kind"]
-                    if clipboard == "picture":
-                        clipboard = f"picture {observed['width']}x{observed['height']}"
-                    if case == "mark" and observed["kind"] == "picture":
-                        differing, detail = rgb_difference(folder / "mark-expected.png", png)
-                        matches = differing == 0
-                        if detail:
-                            details.append(detail)
-                    elif case == "wait":
-                        differing, matches = live_differing, live_matches and live_ok
-                        if live_detail:
-                            details.append(live_detail)
-                    elif case == "foreign":
-                        matches = (observed["kind"] == "text"
-                                   and observed["text"] == env["TC_TOKEN"])
-                except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-                    details.append(f"CLIPBOARD CHECK ERROR: {error}")
-                passed = code == 0 and not timed_out and matches
-                all_passed &= passed
-                print(f"CASE {case} run {run}: exit={code} (0x{code & 0xffffffff:08x}) "
-                      f"clipboard={clipboard} differing_pixels={differing} "
-                      f"RESULT: {'PASS' if passed else 'FAIL'}", flush=True)
-                for detail in details:
-                    print(detail, flush=True)
-    print("QUIT PROOF: " + ("PASS" if all_passed else "FAIL"), flush=True)
-    return 0 if all_passed else 1
+                        child.wait(timeout=5)
+                    print(f"CASE case={case} {short_error(error)}", flush=True)
+    except Exception as error:
+        print("DRIVER " + short_error(error), flush=True)
+    finally:
+        # Measurement, never a clipboard-content gate. Nothing prints after this.
+        print_summary(summary)
+    return 0
 
 
 def child_case(case):
@@ -375,15 +551,34 @@ def child_case(case):
 
         def copy_picture(*, automatic=False):
             try:
+                if automatic and case == "wait-clear":
+                    QApplication.clipboard().clear()
+                    QApplication.processEvents()
                 result = original_copy(automatic=automatic)
+                print(f"COPY case={case} automatic={automatic} result={result}",
+                      flush=True)
+                if automatic and case == "wait-clear" and result is False:
+                    print(f"COPY case={case} automatic=True "
+                          "guard_returned=False after_clear=True retry=automatic_False",
+                          flush=True)
+                    result = original_copy(automatic=False)
+                    print(f"COPY case={case} automatic=False after_clear=True "
+                          f"result={result}", flush=True)
+                if result and automatic and case == "wait-flush":
+                    flush = ctypes.windll.ole32.OleFlushClipboard
+                    flush.argtypes, flush.restype = [], ctypes.c_long
+                    hresult = flush()
+                    print(f"HRESULT case={case} OleFlushClipboard="
+                          f"0x{hresult & 0xffffffff:08x} signed={hresult}", flush=True)
+                    snap("after_OleFlushClipboard")
             except BaseException as error:
-                print(f"COPY automatic={automatic} result=ERR:{type(error).__name__}",
+                print(f"COPY case={case} automatic={automatic} "
+                      f"result={short_error(error)}",
                       flush=True)
                 raise
             else:
                 if result and "doc_at_copy" not in keep:
                     keep["doc_at_copy"] = window.doc
-                print(f"COPY automatic={automatic} result={result}", flush=True)
                 return result
             finally:
                 snap("copy_picture")
@@ -395,19 +590,15 @@ def child_case(case):
         window._capture_was_visible = True
         window._capture_done(SimpleNamespace(image=picture, title=""))
         snap("after_capture_done")
-        keep["poll"] = QTimer()
-        keep["poll"].setInterval(100)
-        keep["poll"].timeout.connect(lambda: snap("before_mark_100ms"))
-        keep["poll"].start()
         log("copied; ours=%s" % window._clipboard_still_ours())
-        QTimer.singleShot(700, step2)
+        if case.startswith("wait"):
+            (out / "capture-ready").touch()
+            wait_for_driver("first-read-done", step2)
+        else:
+            QTimer.singleShot(700, step2)
 
     def step2():
-        keep["poll"].stop()
         window = keep["w"]
-        if case == "foreign":
-            put_text(os.environ.copy())
-            QApplication.processEvents()
         item = RectItem()
         item.set_geom((30, 30, 180, 90))
         snap("before_add_items")
@@ -417,7 +608,7 @@ def child_case(case):
             raise RuntimeError("could not save expected picture")
         log("marked; timer active=%s ours=%s" % (
             window._auto_copy_timer.isActive(), window._clipboard_still_ours()))
-        if case == "wait":
+        if case.startswith("wait"):
             QTimer.singleShot(600, wait_ready)
         else:
             QTimer.singleShot(50, quit_now)
@@ -425,16 +616,22 @@ def child_case(case):
     def wait_ready():
         snap("wait_600ms")
         (out / "wait-ready").touch()
-        keep["read_done"] = QTimer()
-        keep["read_done"].setInterval(20)
+        wait_for_driver("wait-read-done", quit_now)
+
+    def wait_for_driver(filename, then):
+        # A timer polls FILES only. The main event loop keeps delayed Windows
+        # clipboard rendering alive during all three outside reader processes.
+        timer = QTimer()
+        keep[filename] = timer
+        timer.setInterval(20)
 
         def read_done():
-            if (out / "wait-read-done").exists():
-                keep["read_done"].stop()
-                quit_now()
+            if (out / filename).exists():
+                timer.stop()
+                then()
 
-        keep["read_done"].timeout.connect(read_done)
-        keep["read_done"].start()
+        timer.timeout.connect(read_done)
+        timer.start()
 
     def quit_now():
         snap("quit_now")
@@ -445,7 +642,7 @@ def child_case(case):
 
     def hang():
         log("HANG")
-        os._exit(3)  # only the 25-second hang watchdog bypasses interpreter exit
+        os._exit(3)  # Only the bounded hang watchdog bypasses interpreter exit.
 
     def arm():
         if QApplication.platformName() != "windows":
@@ -457,7 +654,8 @@ def child_case(case):
         keep["h"] = QTimer()
         keep["h"].setSingleShot(True)
         keep["h"].timeout.connect(hang)
-        keep["h"].start(25000)
+        # Two checkpoints can each spend 3 x 10 s in the outside readers.
+        keep["h"].start(90000)
 
     QTimer.singleShot(0, arm)
     code = main([sys.argv[0]])
@@ -469,15 +667,24 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     role = parser.add_mutually_exclusive_group(required=True)
     role.add_argument("--drive", action="store_true")
-    role.add_argument("--case", choices=("mark", "foreign", "wait"))
+    role.add_argument("--case", choices=("wait", "mark", "wait-clear", "wait-flush"))
+    role.add_argument("--read", choices=("raw", "qt"))
     args = parser.parse_args()
     if os.name != "nt":
         parser.exit(1, "Windows only; no clipboard operations were attempted.\n")
     try:
-        status = drive() if args.drive else child_case(args.case)
+        if args.drive:
+            status = drive()
+        elif args.read:
+            case, tag = os.environ["TC_CASE"], os.environ["TC_TAG"]
+            try:
+                (raw_read if args.read == "raw" else qt_read)(case, tag)
+            except Exception as error:
+                print(outside_line(case, tag, args.read, "reader", error=error), flush=True)
+            status = 0
+        else:
+            status = child_case(args.case)
     except Exception as error:
         print(f"PROOF ERROR: {type(error).__name__}: {error}", flush=True)
-        if args.drive:
-            print("QUIT PROOF: FAIL", flush=True)
         status = 1
     raise SystemExit(status)
