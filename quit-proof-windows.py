@@ -1,8 +1,8 @@
-"""s64 probe 13: outside readers of each Windows clipboard picture format.
+"""s64 probe 14: alpha, orientation and plain-Qt Windows clipboard pictures.
 
 Place this file at the repository root; TC_SRC is an optional source override.
 Run: python -X faulthandler quit-proof-windows.py --drive
-The driver runs wait, mark, wait-clear and wait-flush once, with private profiles.
+The driver runs wait, wait-rgb32, wait-setimage, qt-rgb and qt-argb once.
 Do not run on the owner's Mac: this proof deliberately replaces the clipboard.
 """
 import argparse
@@ -64,17 +64,21 @@ try {
 """, env)
 
 
-def dib_pixel(data):
-    """Make a BMP file header; masks in V4/V5 already live inside biSize."""
+def dib_picture(data):
+    """Decode without compositing or throwing away a 32-bit alpha/reserved byte."""
     import io
     import struct
     from PIL import Image
     size, = struct.unpack_from("<I", data)
+    channel_masks = None
     if size == 12:  # BITMAPCOREHEADER has RGBTRIPLE palette entries.
+        width, height = struct.unpack_from("<HH", data, 4)
         bits, = struct.unpack_from("<H", data, 10)
+        compression = 0
         palette, masks = (1 << bits) if bits <= 8 else 0, 0
         offset = size + 3 * palette
     elif 40 <= size <= len(data):
+        width, height = struct.unpack_from("<ii", data, 4)
         bits, = struct.unpack_from("<H", data, 14)
         compression, = struct.unpack_from("<I", data, 16)
         used, = struct.unpack_from("<I", data, 32)
@@ -85,6 +89,10 @@ def dib_pixel(data):
             masks = 0
         palette = used or ((1 << bits) if bits <= 8 else 0)
         offset = size + masks + 4 * palette
+        if size >= 52 or (size == 40 and masks):
+            channel_masks = list(struct.unpack_from("<III", data, 40))
+            channel_masks.append(struct.unpack_from("<I", data, 52)[0]
+                                 if size >= 56 or masks == 16 else 0)
         if size >= 124:
             profile_at, profile_size = struct.unpack_from("<II", data, 112)
             # Packed V5 DIBs may put a profile between palette and pixels.
@@ -95,12 +103,73 @@ def dib_pixel(data):
         raise ValueError(f"unsupported DIB header size {size}")
     if offset >= len(data):
         raise ValueError(f"DIB pixel offset {offset} outside {len(data)} bytes")
+    details = (f"width={width} height={height} bit_count={bits} "
+               f"compression={compression}")
+    if size >= 124:
+        details += " masks=(%s)" % ",".join(f"0x{m:08x}" for m in channel_masks)
+    if width <= 30 or abs(height) <= 269:
+        raise ValueError(f"picture too small: {width}x{height}")
+    if bits in (16, 32) and compression in (0, 3, 6):
+        stride = ((width * bits + 31) // 32) * 4
+        needed = stride * abs(height)
+        pixels = data[offset:offset + needed]
+        if len(pixels) != needed:
+            raise ValueError("truncated DIB pixels")
+        rgb_masks = (channel_masks[:3] if channel_masks and any(channel_masks[:3])
+                     else [0xff0000, 0xff00, 0xff] if bits == 32
+                     else [0x7c00, 0x03e0, 0x001f])
+        alpha_mask = channel_masks[3] if channel_masks else 0
+        # An unset alpha mask means reserved, not proof of opaque pixels.
+        details += " alpha_source=" + ("mask" if alpha_mask else
+                                       "reserved_byte" if bits == 32 else "opaque")
+        rgba = bytearray(width * abs(height) * 4)
+
+        def channel(word, mask):
+            shift = (mask & -mask).bit_length() - 1
+            maximum = mask >> shift
+            return ((word & mask) >> shift) * 255 // maximum
+
+        step = bits // 8
+        for y in range(abs(height)):
+            source_y = y if height < 0 else abs(height) - 1 - y
+            row = source_y * stride
+            for x in range(width):
+                at = row + x * step
+                word = int.from_bytes(pixels[at:at + step], "little")
+                r, g, b = (channel(word, mask) for mask in rgb_masks)
+                alpha = (channel(word, alpha_mask) if alpha_mask else
+                         (word >> 24) & 255 if bits == 32 else 255)
+                dest = (y * width + x) * 4
+                rgba[dest:dest + 4] = bytes((r, g, b, alpha))
+        return Image.frombytes("RGBA", (width, abs(height)), bytes(rgba)), details
     header = struct.pack("<2sIHHI", b"BM", 14 + len(data), 0, 0, 14 + offset)
     with Image.open(io.BytesIO(header + data)) as image:
-        return image.convert("RGB").getpixel((30, 30))
+        return image.convert("RGBA"), details + " alpha_source=decoder"
 
 
-def raw_read(case, tag):
+def picture_details(image, expected_path):
+    """Compare RGB triples only; retain alpha in both diagnostic samples."""
+    from PIL import Image
+    expected_diff = flipped_diff = "n/a"
+    if expected_path:
+        with Image.open(expected_path) as expected:
+            expected = expected.convert("RGB")
+        if image.size != expected.size:
+            raise ValueError(f"size differs: actual={image.size} expected={expected.size}")
+        actual = image.convert("RGB").tobytes()
+
+        def differing(reference):
+            other = reference.tobytes()
+            return sum(actual[i:i + 3] != other[i:i + 3]
+                       for i in range(0, len(actual), 3))
+
+        expected_diff = differing(expected)
+        flipped_diff = differing(expected.transpose(Image.Transpose.FLIP_TOP_BOTTOM))
+    return (f"px30={image.getpixel((30, 30))} px30_269={image.getpixel((30, 269))} "
+            f"diff_expected={expected_diff} diff_flipped={flipped_diff}")
+
+
+def raw_read(case, tag, expected_path=None):
     """No Qt in this process: Win32 via ctypes, Pillow only for byte decoding."""
     import io
     from ctypes import wintypes as wt
@@ -145,7 +214,7 @@ def raw_read(case, tag):
                     ("used", wt.DWORD), ("important", wt.DWORD),
                     ("colors", wt.DWORD * 3)]
 
-    def bitmap_pixel(handle):
+    def bitmap_picture(handle):
         bitmap = Bitmap()
         if not get_object(handle, ctypes.sizeof(bitmap), ctypes.byref(bitmap)):
             raise ctypes.WinError(ctypes.get_last_error())
@@ -153,20 +222,30 @@ def raw_read(case, tag):
         if width <= 30 or height <= 30:
             raise ValueError(f"bitmap too small: {width}x{height}")
         info = BitmapInfo()
-        info.size, info.width, info.height = 40, width, -height
-        info.planes, info.bits = 1, 32  # BI_RGB, 32-bit, top-down BGRA.
-        info.image_size = width * height * 4
-        buffer = ctypes.create_string_buffer(info.image_size)
+        info.size = 40
         dc = create_dc(None)
         if not dc:
             raise ctypes.WinError(ctypes.get_last_error())
         try:
+            if not get_bits(dc, handle, 0, height, None, ctypes.byref(info), 0):
+                raise ctypes.WinError(ctypes.get_last_error())
+            details = (f"width={info.width} height={info.height} "
+                       f"bit_count={info.bits} compression={info.compression}")
+            # CF_BITMAP has no packed DIB header. Above is its queried header;
+            # below is the explicit GetDIBits conversion used for the samples.
+            info = BitmapInfo()
+            info.size, info.width, info.height = 40, width, -height
+            info.planes, info.bits = 1, 32
+            info.image_size = width * height * 4
+            buffer = ctypes.create_string_buffer(info.image_size)
             rows = get_bits(dc, handle, 0, height, buffer, ctypes.byref(info), 0)
             if rows != height:
                 raise OSError(f"GetDIBits returned {rows}/{height} rows")
-            offset = (30 * width + 30) * 4
-            b, g, r = buffer.raw[offset:offset + 3]
-            return r, g, b
+            image = Image.frombytes("RGBA", (width, height), buffer.raw,
+                                    "raw", "BGRA", width * 4, 1)
+            return image, (details + " decoded_height=" + str(info.height)
+                           + " decoded_bit_count=32 decoded_compression=0"
+                           + " alpha_source=GetDIBits_reserved_byte")
         finally:
             delete_dc(dc)
 
@@ -226,15 +305,21 @@ def raw_read(case, tag):
                 if not handle:
                     raise ctypes.WinError(ctypes.get_last_error())
                 if fmt == 2:
-                    pixel = bitmap_pixel(handle)
+                    image, details = bitmap_picture(handle)
                 else:
                     data = bytes_for(handle)
                     if fmt in (8, 17):
-                        pixel = dib_pixel(data)
+                        image, details = dib_picture(data)
                     else:
                         with Image.open(io.BytesIO(data)) as image:
                             pixel = image.convert("RGB").getpixel((30, 30))
-                print(outside_line(case, tag, "raw", label, pixel), flush=True)
+                if fmt in (2, 8, 17):
+                    pixel = image.getpixel((30, 30))
+                    details += " " + picture_details(image, expected_path)
+                else:
+                    details = ""
+                line = outside_line(case, tag, "raw", label, pixel)
+                print(line + (" " + details if details else ""), flush=True)
             except Exception as error:
                 print(outside_line(case, tag, "raw", label, error=error), flush=True)
     finally:
@@ -257,7 +342,7 @@ def qt_read(case, tag):
           flush=True)
 
 
-def outside_read(tag, *, case, env, summary, child=None):
+def outside_read(tag, *, case, env, summary, child=None, expected_path=None):
     """DRIVER only; each route owns a fresh process and a ten-second deadline."""
     read_env = dict(env, TC_CASE=case, TC_TAG=tag)
     for route in ("dotnet", "raw", "qt"):
@@ -267,9 +352,12 @@ def outside_read(tag, *, case, env, summary, child=None):
             if route == "dotnet":
                 output = dotnet_read(read_env)
             else:
+                command = [sys.executable, "-X", "faulthandler",
+                           str(Path(__file__).resolve()), "--read", route]
+                if route == "raw" and expected_path is not None:
+                    command.extend(("--expected", str(expected_path)))
                 output = subprocess.run(
-                    [sys.executable, "-X", "faulthandler", str(Path(__file__).resolve()),
-                     "--read", route], env=read_env, check=True,
+                    command, env=read_env, check=True,
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                     encoding="utf-8-sig", errors="replace", timeout=10,
                 ).stdout
@@ -317,10 +405,9 @@ def profile_env(folder):
 
 def print_summary(records):
     print("SUMMARY BEGIN", flush=True)
-    # Ten checkpoints can expose five raw formats each: 70 OUT records plus
-    # COPY/HRESULT records. Preserve every record; if necessary put two or more
-    # complete records on a physical line so the whole block is <=70 lines.
-    width = max(1, (len(records) + 67) // 68)
+    # Preserve OUT/COPY/PICTURE records, packing complete records as needed.
+    # At most 88 data lines plus the two delimiters = 90 physical lines.
+    width = max(1, (len(records) + 87) // 88)
     for offset in range(0, len(records), width):
         print(" | ".join(records[offset:offset + width]), flush=True)
     print("SUMMARY END", flush=True)
@@ -337,10 +424,11 @@ def drive():
             print("rdpclip.exe=" + running, flush=True)
         except Exception as error:
             print("rdpclip.exe=" + short_error(error), flush=True)
-        with tempfile.TemporaryDirectory(prefix="annotshot-s64-probe13-") as scratch:
+        with tempfile.TemporaryDirectory(prefix="annotshot-s64-probe14-") as scratch:
             root = Path(scratch)
-            for case in ("wait", "mark", "wait-clear", "wait-flush"):
+            for case in ("wait", "wait-rgb32", "wait-setimage", "qt-rgb", "qt-argb"):
                 folder = root / case
+                expected = folder / (case + "-expected.png")
                 env = profile_env(folder)
                 env.update(TC_OUT=str(folder), TC_INI=str(folder / "run.ini"))
                 child = None
@@ -353,30 +441,30 @@ def drive():
                              str(Path(__file__).resolve()), "--case", case],
                             env=env, stdout=stream, stderr=subprocess.STDOUT,
                         )
-                        if case.startswith("wait"):
-                            for tag, ready_name, done_name in (
-                                ("first", "capture-ready", "first-read-done"),
-                                ("live", "wait-ready", "wait-read-done"),
-                            ):
-                                try:
-                                    ready = folder / ready_name
-                                    deadline = min(started + 85, time.monotonic() + 20)
-                                    while (not ready.exists() and child.poll() is None
-                                           and time.monotonic() < deadline):
-                                        time.sleep(0.02)
-                                    if not ready.exists() or child.poll() is not None:
-                                        raise RuntimeError(f"no live {tag} checkpoint")
-                                    outside_read(tag, case=case, env=env,
-                                                 summary=summary, child=child)
-                                except Exception as error:
-                                    # Every missing checkpoint gets one ERR per route.
-                                    for route in ("dotnet", "raw", "qt"):
-                                        line = outside_line(case, tag, route, "reader",
-                                                            error=error)
-                                        print(line, flush=True)
-                                        summary.append(line)
-                                finally:
-                                    (folder / done_name).touch()
+                        for tag, ready_name, done_name in (
+                            ("first", "capture-ready", "first-read-done"),
+                            ("live", "wait-ready", "wait-read-done"),
+                        ):
+                            try:
+                                ready = folder / ready_name
+                                deadline = min(started + 85, time.monotonic() + 20)
+                                while (not ready.exists() and child.poll() is None
+                                       and time.monotonic() < deadline):
+                                    time.sleep(0.02)
+                                if not ready.exists() or child.poll() is not None:
+                                    raise RuntimeError(f"no live {tag} checkpoint")
+                                outside_read(tag, case=case, env=env,
+                                             summary=summary, child=child,
+                                             expected_path=expected if tag == "live" else None)
+                            except Exception as error:
+                                # Every missing checkpoint gets one ERR per route.
+                                for route in ("dotnet", "raw", "qt"):
+                                    line = outside_line(case, tag, route, "reader",
+                                                        error=error)
+                                    print(line, flush=True)
+                                    summary.append(line)
+                            finally:
+                                (folder / done_name).touch()
                         try:
                             code = child.wait(timeout=max(
                                 0.01, 95 - (time.monotonic() - started)))
@@ -389,10 +477,11 @@ def drive():
                     print(f"CHILD OUTPUT case={case} (whole):", flush=True)
                     print(output, end="" if output.endswith("\n") else "\n", flush=True)
                     summary.extend(line for line in output.splitlines()
-                                   if line.startswith(("COPY ", "HRESULT ")))
+                                   if line.startswith(("COPY ", "PICTURE ")))
                     print(f"CHILD case={case} exit={code} "
                           f"hex=0x{code & 0xffffffff:08x}", flush=True)
-                    outside_read("exit", case=case, env=env, summary=summary)
+                    outside_read("exit", case=case, env=env, summary=summary,
+                                 expected_path=expected)
                 except Exception as error:
                     # Never leave an owner running into the next case's capture.
                     if child is not None and child.poll() is None:
@@ -549,28 +638,27 @@ def child_case(case):
         keep["w"] = window
         original_copy = window._copy_picture
 
+        def rgb32_document():
+            if case == "wait-rgb32" and keep.get("rgb32_doc") is not window.doc:
+                original_render = window.doc.render_image
+                window.doc.render_image = lambda: original_render().convertToFormat(
+                    QImage.Format_RGB32)
+                keep["rgb32_doc"] = window.doc
+
         def copy_picture(*, automatic=False):
             try:
-                if automatic and case == "wait-clear":
-                    QApplication.clipboard().clear()
-                    QApplication.processEvents()
+                # Capture binds a new doc before it calls _copy_picture.
+                rgb32_document()
+                p = window.doc.render_image()
+                print(f"PICTURE case={case} automatic={automatic} format={p.format()} "
+                      f"alpha_channel={p.hasAlphaChannel()} "
+                      f"px30={p.pixelColor(30, 30).getRgb()} "
+                      f"px0={p.pixelColor(0, 0).getRgb()}", flush=True)
                 result = original_copy(automatic=automatic)
                 print(f"COPY case={case} automatic={automatic} result={result}",
                       flush=True)
-                if automatic and case == "wait-clear" and result is False:
-                    print(f"COPY case={case} automatic=True "
-                          "guard_returned=False after_clear=True retry=automatic_False",
-                          flush=True)
-                    result = original_copy(automatic=False)
-                    print(f"COPY case={case} automatic=False after_clear=True "
-                          f"result={result}", flush=True)
-                if result and automatic and case == "wait-flush":
-                    flush = ctypes.windll.ole32.OleFlushClipboard
-                    flush.argtypes, flush.restype = [], ctypes.c_long
-                    hresult = flush()
-                    print(f"HRESULT case={case} OleFlushClipboard="
-                          f"0x{hresult & 0xffffffff:08x} signed={hresult}", flush=True)
-                    snap("after_OleFlushClipboard")
+                if result is True and automatic and case == "wait-setimage":
+                    QApplication.clipboard().setImage(window.doc.render_image())
             except BaseException as error:
                 print(f"COPY case={case} automatic={automatic} "
                       f"result={short_error(error)}",
@@ -589,13 +677,11 @@ def child_case(case):
         from types import SimpleNamespace
         window._capture_was_visible = True
         window._capture_done(SimpleNamespace(image=picture, title=""))
+        rgb32_document()  # Also cover a capture path that did not copy.
         snap("after_capture_done")
         log("copied; ours=%s" % window._clipboard_still_ours())
-        if case.startswith("wait"):
-            (out / "capture-ready").touch()
-            wait_for_driver("first-read-done", step2)
-        else:
-            QTimer.singleShot(700, step2)
+        (out / "capture-ready").touch()
+        wait_for_driver("first-read-done", step2)
 
     def step2():
         window = keep["w"]
@@ -608,10 +694,7 @@ def child_case(case):
             raise RuntimeError("could not save expected picture")
         log("marked; timer active=%s ours=%s" % (
             window._auto_copy_timer.isActive(), window._clipboard_still_ours()))
-        if case.startswith("wait"):
-            QTimer.singleShot(600, wait_ready)
-        else:
-            QTimer.singleShot(50, quit_now)
+        QTimer.singleShot(600, wait_ready)
 
     def wait_ready():
         snap("wait_600ms")
@@ -663,12 +746,72 @@ def child_case(case):
     return code
 
 
+def qt_case(case):
+    """Plain QGuiApplication owner: this route never imports Annotshot."""
+    from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QGuiApplication, QImage, QPainter, QPen, QColor
+    app = QGuiApplication(["plain-qt-clipboard-owner"])
+    if app.platformName() != "windows":
+        raise RuntimeError("the proof requires the real windows platform")
+    out = Path(os.environ["TC_OUT"])
+    keep = {}
+    image_format = (QImage.Format_RGB32 if case == "qt-rgb"
+                    else QImage.Format_ARGB32_Premultiplied)
+    image = QImage(400, 300, image_format)
+    image.fill(0xff2060c0)
+    keep["first"] = image
+
+    def wait_for_driver(filename, then):
+        timer = QTimer()
+        keep[filename] = timer
+        timer.setInterval(20)
+
+        def read_done():
+            if (out / filename).exists():
+                timer.stop()
+                then()
+
+        timer.timeout.connect(read_done)
+        timer.start()
+
+    def live_ready():
+        (out / "wait-ready").touch()
+        wait_for_driver("wait-read-done", app.quit)
+
+    def marked_copy():
+        marked = image.copy()
+        painter = QPainter(marked)
+        painter.setPen(QPen(QColor(229, 57, 53), 3))
+        painter.drawRect(30, 30, 180, 90)
+        painter.end()
+        keep["marked"] = marked
+        if not marked.save(str(out / (case + "-expected.png"))):
+            raise RuntimeError("could not save expected picture")
+        app.clipboard().setImage(marked)
+        QTimer.singleShot(300, live_ready)
+
+    def first_ready():
+        (out / "capture-ready").touch()
+        wait_for_driver("first-read-done", marked_copy)
+
+    # Both 300 ms intervals run the event loop, including delayed rendering.
+    app.clipboard().setImage(image)
+    QTimer.singleShot(300, first_ready)
+    watchdog = QTimer()
+    watchdog.setSingleShot(True)
+    watchdog.timeout.connect(lambda: os._exit(3))
+    watchdog.start(90000)
+    return app.exec()
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     role = parser.add_mutually_exclusive_group(required=True)
     role.add_argument("--drive", action="store_true")
-    role.add_argument("--case", choices=("wait", "mark", "wait-clear", "wait-flush"))
+    role.add_argument("--case", choices=("wait", "wait-rgb32", "wait-setimage",
+                                        "qt-rgb", "qt-argb"))
     role.add_argument("--read", choices=("raw", "qt"))
+    parser.add_argument("--expected", help="marked PNG for raw RGB comparisons")
     args = parser.parse_args()
     if os.name != "nt":
         parser.exit(1, "Windows only; no clipboard operations were attempted.\n")
@@ -678,12 +821,15 @@ if __name__ == "__main__":
         elif args.read:
             case, tag = os.environ["TC_CASE"], os.environ["TC_TAG"]
             try:
-                (raw_read if args.read == "raw" else qt_read)(case, tag)
+                if args.read == "raw":
+                    raw_read(case, tag, args.expected)
+                else:
+                    qt_read(case, tag)
             except Exception as error:
                 print(outside_line(case, tag, args.read, "reader", error=error), flush=True)
             status = 0
         else:
-            status = child_case(args.case)
+            status = qt_case(args.case) if args.case.startswith("qt-") else child_case(args.case)
     except Exception as error:
         print(f"PROOF ERROR: {type(error).__name__}: {error}", flush=True)
         status = 1
