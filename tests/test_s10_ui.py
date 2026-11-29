@@ -195,7 +195,9 @@ def test_07_close_picture_name_position_key_and_recent(window, white):
     actions = bar.actions()
     index = actions.index(window.a_clear)
     assert window.a_clear.text() == 'Close picture'
-    assert actions[index - 1].isSeparator()
+    # s61: «Recent» sits after the separator and immediately before «Close picture» (ruled, brief rule 1.1).
+    assert actions[index - 1] is window.a_recent_toggle
+    assert actions[index - 2].isSeparator()
     assert actions[index + 1] is window.a_undo
     assert window.a_clear.shortcut() == QKeySequence('Ctrl+W')
     assert 'stay in Recent captures' in window.a_clear.toolTip()

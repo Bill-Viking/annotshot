@@ -12,8 +12,9 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QFont, QGuiApplication, QPainter,
-                           QPainterPath, QPen, QTransform)
+from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QGuiApplication, QImage,
+                           QKeySequence, QPainter, QMouseEvent, QPainterPath,
+                           QPen, QTransform)
 from PySide6.QtWidgets import QGraphicsRectItem, QGraphicsView, QMenu
 
 from . import theme
@@ -209,6 +210,16 @@ class EditorView(QGraphicsView):
         self.doc = doc
         doc.editingChanged.connect(self._typing_changed)
         self.setScene(doc)
+        if not getattr(self, "_cursor_event_primed", False):
+            # ASSUMES: a window can appear under a resting pointer before
+            # any base mouse handler runs. Qt's unsetCursor path then reads
+            # a missing stored event. Seed it once, away from all items;
+            # call the base directly so no drawing tool sees this move.
+            outside = QPointF(-10000, -10000)
+            QGraphicsView.mouseMoveEvent(self, QMouseEvent(
+                QEvent.MouseMove, outside, outside, Qt.NoButton,
+                Qt.NoButton, Qt.NoModifier))
+            self._cursor_event_primed = True
         self._typing_changed(doc.editing_item)
         self._fit_pending = True
         self.set_zoom(1.0)
@@ -318,6 +329,25 @@ class EditorView(QGraphicsView):
 
     # -- tools ------------------------------------------------------------
     def event(self, event):
+        if event.type() in (QEvent.ShortcutOverride, QEvent.KeyPress) and hasattr(self, "doc"):
+            # Forward Delete always belongs to the live text editor. The
+            # shared Delete action still removes an object when clicked.
+            if (event.type() == QEvent.ShortcutOverride and self.doc.is_editing()
+                    and event.key() == Qt.Key_Delete and event.modifiers() == Qt.NoModifier):
+                event.accept()
+                return True
+            # Consume unanswered object keys locally as well as disabling
+            # their actions. A live text edit keeps every key its editor
+            # takes (a letter, Delete, Backspace), whatever object command
+            # the user assigned to it: only a modified key is an object
+            # command while typing.
+            seq = QKeySequence(event.keyCombination())
+            typing = self.doc.is_editing() and not event.modifiers() & (
+                Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)
+            if (not typing and not self.doc.selected() and any(
+                    seq in a.shortcuts() for a in getattr(self, "object_actions", ()))):
+                event.accept()
+                return True
         # An unmodified tool letter belongs to the text editor while typing.
         # Modified editing/action shortcuts retain their existing behaviour.
         if (event.type() == QEvent.ShortcutOverride
@@ -399,6 +429,53 @@ class EditorView(QGraphicsView):
         else:
             self._preview.set_geom(drag_geom(self.tool, p0, p1))
 
+    def _new_text_colour(self, item: BaseItem) -> None:
+        """Choose ink once, before creation enters the undo stack.
+
+        ASSUMES: black/white with no fill can follow the picture; any other
+        ink or any visible fill is a person's style and must stay as set.
+        Automatic choices belong to this object, never the tool settings.
+        """
+        if (item.KIND not in ("text", "callout")
+                or item.props["text_color"].lower() not in ("#000000", "#ffffff")
+                or QColor(item.props["fill_color"]).alpha() != 0):
+            return
+        height = QFontMetricsF(item.editor.font()).height()
+        origin = item.editor.mapToScene(QPointF(0, 0))
+        source = QRectF(origin.x(), origin.y(), 6 * height, height).intersected(
+            QRectF(self.doc.base.rect()))
+        if source.isEmpty():
+            return
+        patch = QImage(math.ceil(source.width()), math.ceil(source.height()),
+                       QImage.Format_RGB888)
+        patch.fill(Qt.black)
+        # The preview is already in the scene. Hide it, including its
+        # editor, and suppress selection furniture on the existing marks.
+        visible, rendering = item.isVisible(), self.doc.rendering
+        item.setVisible(False)
+        self.doc.rendering = True
+        painter = QPainter(patch)
+        try:
+            painter.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+            self.doc.render(painter, QRectF(patch.rect()), source, Qt.IgnoreAspectRatio)
+        finally:
+            painter.end()
+            self.doc.rendering = rendering
+            item.setVisible(visible)
+        data, stride = patch.constBits(), patch.bytesPerLine()
+        channels = [sum(sum(data[y * stride + c:y * stride + patch.width() * 3:3])
+                        for y in range(patch.height()))
+                    / (255 * patch.width() * patch.height()) for c in range(3)]
+
+        def linear(c):
+            return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+        luminance = sum(weight * linear(c) for weight, c in zip(
+            (0.2126, 0.7152, 0.0722), channels))
+        black, white = (luminance + 0.05) / 0.05, 1.05 / (luminance + 0.05)
+        if black != white:  # a tie keeps the starting colour
+            item.apply_props({"text_color": "#000000" if black > white else "#FFFFFF"})
+
     def _finish_tool(self, dragged: bool, p0: QPointF, p1: QPointF) -> None:
         item, tool = self._preview, self.tool
         self._press = self._preview = None
@@ -422,6 +499,7 @@ class EditorView(QGraphicsView):
                 item = None
             else:
                 item.set_geom(geom)
+                self._new_text_colour(item)
                 self.doc.add_items([item], f"Add {item.LABEL}")
         if tool is Tool.CROP or item is not None:
             # Switch before opening a live caret: set_tool ends typing.
