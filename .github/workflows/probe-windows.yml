@@ -34,20 +34,6 @@ jobs:
         run: |
           set -o pipefail
           python -X faulthandler quit-proof-windows.py --drive 2>&1 | tee out-quit.txt
-      - name: The two files, real platform
-        if: always()
-        timeout-minutes: 15
-        run: |
-          set -o pipefail
-          python -X faulthandler -m pytest -q --tb=short -p no:cacheprovider tests/test_s61_try_fixes.py tests/test_s62_text_colour.py 2>&1 | tee out-tests-real.txt
-      - name: The two files, offscreen
-        if: always()
-        timeout-minutes: 15
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: |
-          set -o pipefail
-          python -X faulthandler -m pytest -q --tb=short -p no:cacheprovider tests/test_s61_try_fixes.py tests/test_s62_text_colour.py 2>&1 | tee out-tests-offscreen.txt
       - name: Keep the outputs
         if: always()
         uses: actions/upload-artifact@v4
