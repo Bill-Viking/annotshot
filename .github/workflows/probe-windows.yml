@@ -1,6 +1,6 @@
-# Temporary: runs the Recent tests on a real Windows machine. This branch is deleted after the probe.
+# Temporary: runs Quit and the two test files on a real Windows machine.
 # The public cut clears this file each time: copy it back to .github/workflows/ after every cut.
-name: probe Recent on Windows
+name: probe Quit and two test files on Windows
 
 on:
   push:
@@ -11,14 +11,12 @@ permissions:
 
 jobs:
   recent_windows:
-    name: Recent tests (windows)
+    name: Quit and two test files (windows)
     runs-on: windows-latest
     timeout-minutes: 55
     defaults:
       run:
         shell: bash
-    env:
-      QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -30,18 +28,26 @@ jobs:
           python -m pip install "PySide6-Essentials==6.12.0" "python-docx==1.2.0" "python-pptx==1.0.2" "lxml==6.1.3" "pillow==13.0.0" "typing_extensions==4.16.0" "xlsxwriter==3.3.1" pytest
       - name: Windows version
         run: python -c "import sys, platform; print(sys.version); print(platform.platform())" | tee out-version.txt
-      - name: The whole candidate, no plugin, pass A
+      - name: Quit proof, real platform
         if: always()
-        timeout-minutes: 10
-        run: python -X faulthandler -m pytest -q --tb=short -p no:cacheprovider tests/test_s54_stage5_find.py tests/test_s59_collector.py tests/test_s60_display_inventory.py tests/test_s57_windows_recent.py 2>&1 | tee out-all-a.txt
-      - name: The whole candidate, no plugin, pass B
+        timeout-minutes: 5
+        run: |
+          set -o pipefail
+          python -X faulthandler quit-proof-windows.py --drive 2>&1 | tee out-quit.txt
+      - name: The two files, real platform
         if: always()
-        timeout-minutes: 10
-        run: python -X faulthandler -m pytest -q --tb=short -p no:cacheprovider tests/test_s54_stage5_find.py tests/test_s59_collector.py tests/test_s60_display_inventory.py tests/test_s57_windows_recent.py 2>&1 | tee out-all-b.txt
-      - name: The whole candidate, no plugin, pass C
+        timeout-minutes: 15
+        run: |
+          set -o pipefail
+          python -X faulthandler -m pytest -q --tb=short -p no:cacheprovider tests/test_s61_try_fixes.py tests/test_s62_text_colour.py 2>&1 | tee out-tests-real.txt
+      - name: The two files, offscreen
         if: always()
-        timeout-minutes: 10
-        run: python -X faulthandler -m pytest -q --tb=short -p no:cacheprovider tests/test_s54_stage5_find.py tests/test_s59_collector.py tests/test_s60_display_inventory.py tests/test_s57_windows_recent.py 2>&1 | tee out-all-c.txt
+        timeout-minutes: 15
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -o pipefail
+          python -X faulthandler -m pytest -q --tb=short -p no:cacheprovider tests/test_s61_try_fixes.py tests/test_s62_text_colour.py 2>&1 | tee out-tests-offscreen.txt
       - name: Keep the outputs
         if: always()
         uses: actions/upload-artifact@v4

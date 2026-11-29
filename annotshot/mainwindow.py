@@ -2,6 +2,7 @@
 actions, and the capture flow."""
 from __future__ import annotations
 
+import atexit
 import errno
 import json
 import ntpath
@@ -10,6 +11,7 @@ import re
 import shlex
 import sys
 import time
+import uuid
 import warnings
 import zipfile
 import zlib
@@ -18,7 +20,7 @@ from pathlib import Path
 
 import shiboken6
 
-from PySide6.QtCore import (QBuffer, QByteArray, QDateTime, QEvent, QIODevice, QProcess, QRect, QRectF,
+from PySide6.QtCore import (QBuffer, QByteArray, QDateTime, QEvent, QIODevice, QMimeData, QProcess, QRect, QRectF,
                             QSettings, QSize, Qt, QTimer, Signal)
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QPen,
                            QFontInfo, QFontMetrics,
@@ -69,6 +71,43 @@ DEFAULT_DIR = Path.home() / "Pictures" / "Annotshot"
 RECENT_SUBDIR = "Recent"            # the kept captures: DEFAULT_DIR/Recent
 CAPTURE_DELAY_MS = 250
 AUTOSAVE_MS = 700                   # the autosave's debounce after an edit
+AUTO_COPY_MS = 250
+CLIPBOARD_PICTURE_FORMAT = "application/x-annotshot-picture-token"
+_last_clipboard_copy = None         # token and pixels, never a widget/document
+
+
+def _release_clipboard_image():
+    """Leave Qt-owned image data at exit, without replacing foreign content.
+
+    Qt's offscreen clipboard crashes at interpreter shutdown if it still
+    owns Python-created QMimeData. The same pixels through setImage use
+    Qt-created MIME data; the private marker is no longer needed at exit.
+    """
+    if _last_clipboard_copy is None:
+        return
+    try:
+        app = QApplication.instance()
+        if app is None or not shiboken6.isValid(app):
+            return
+        clipboard = app.clipboard()
+        mime = clipboard.mimeData()
+        token, pixels = _last_clipboard_copy
+        if (mime is None or not mime.hasImage()
+                or bytes(mime.data(CLIPBOARD_PICTURE_FORMAT)) != token):
+            return
+        picture = mime.imageData()
+        if (not isinstance(picture, QImage)
+                or picture.convertToFormat(QImage.Format_RGBA8888) != pixels):
+            return
+        # ASSUMES: as with auto-copy, no other process changes the clipboard
+        # between this final ownership check and the synchronous image write.
+        clipboard.setImage(picture)
+    except RuntimeError:
+        pass                           # Qt already gone: never guess ownership
+
+
+atexit.register(_release_clipboard_image)
+
 CURRENT_KEY = "recent/current"      # retained record, ignored at launch
 AUTOSAVE_FAILED = "Could not keep your changes to this picture: {why}"
 CLOSE_SAVE_FAILED = (
@@ -154,7 +193,7 @@ ICON_SCALES = (1, 1.25, 1.5, 1.75, 2, 3)
 # Toolbar action text -> icon file (without .svg).
 TOOLBAR_ICONS = {
     "Capture": "capture", "Open…": "open", "Save…": "save",
-    "Copy image": "copy-image", "Close picture": "clear-picture", "Undo": "undo",
+    "Copy image": "copy-image", "Recent": "recent", "Close picture": "clear-picture", "Undo": "undo",
     "Redo": "redo", "Settings…": "settings",
     "Select": "select", "Text": "text", "Callout": "callout", "Rect": "rect",
     "Ellipse": "ellipse",
@@ -1070,6 +1109,12 @@ class MainWindow(QMainWindow):
         self._autosave_timer.setInterval(AUTOSAVE_MS)
         self._autosave_timer.timeout.connect(
             lambda: self.autosave_now(from_timer=True))
+        self._auto_copy_timer = QTimer(self)
+        self._auto_copy_timer.setSingleShot(True)
+        self._auto_copy_timer.setInterval(AUTO_COPY_MS)
+        self._auto_copy_timer.timeout.connect(self._auto_copy_if_ours)
+        QApplication.instance().applicationStateChanged.connect(self._copy_on_inactive)
+        QApplication.instance().aboutToQuit.connect(self._flush_auto_copy)
         self._saver = recent._Saver(self)
         self._saver.written.connect(self._autosaved)
         self._saver.failed.connect(self._autosave_failed)
@@ -1193,6 +1238,7 @@ class MainWindow(QMainWindow):
         self.recent.filingFinished.connect(self._recent_filed)
         self.a_recent = self._act(recent.TITLE, self._reveal_recent,
                                   tip="Show Recent captures")
+        self.recent.visibilityChanged.connect(self._sync_recent_toggle)
         edge = self.settings.value('recent/edge-v1', 'right')
         self.recent.last_edge = next((e for e, n in recent.EDGE_NAMES.items()
                                      if n == edge), Qt.RightDockWidgetArea)
@@ -1209,6 +1255,17 @@ class MainWindow(QMainWindow):
             self.recent._float_direction(self.recent.size())
         else:
             self.recent._dock_location(self.dockWidgetArea(self.recent))
+        self._sync_recent_toggle()
+
+    def _sync_recent_toggle(self, *_):
+        # visibilityChanged(False) also means the WHOLE WINDOW was hidden.
+        # Only the pane's explicit hidden flag represents the user's choice.
+        self.a_recent_toggle.setChecked(not self.recent.isHidden())
+
+    def _toggle_recent(self, checked):
+        if self.state_name == "editor":
+            self.recent.setVisible(checked)
+            self._sync_recent_toggle()
 
     def _restore_recent_layout(self):
         if self.recent.isFloating():
@@ -1615,6 +1672,9 @@ class MainWindow(QMainWindow):
             cls=SaveAction)
         self.a_copy = self._act("Copy image", self.copy_image, "Ctrl+C",
                                 "Copy the picture to the clipboard")
+        self.a_recent_toggle = self._act(
+            "Recent", self._toggle_recent, tip="Show or hide Recent captures",
+            checkable=True)
         self.a_clear = self._act("Close picture", self.clear_picture, "Ctrl+W",
                                  "Close this picture; kept captures stay in Recent captures")
         self.a_undo = self._act("Undo", self.undo, "Ctrl+Z")
@@ -1725,7 +1785,7 @@ class MainWindow(QMainWindow):
             bar.addWidget(w)
 
         for a in (self.a_capture, self.a_open, self.a_save,
-                  self.a_copy, self.a_clear, self.a_undo, self.a_redo,
+                  self.a_copy, self.a_recent_toggle, self.a_clear, self.a_undo, self.a_redo,
                   self.a_settings,
                   *self.tool_actions.values(), self.a_dup, self.a_front,
                   self.a_back, self.a_delete):
@@ -1739,12 +1799,18 @@ class MainWindow(QMainWindow):
             bar.addAction(a)
         spacer(bar)                     # Undo, Redo keep the right edge
         bar.addSeparator()
-        for a in (self.a_clear, self.a_undo, self.a_redo, self.a_settings):
+        for a in (self.a_recent_toggle, self.a_clear, self.a_undo, self.a_redo, self.a_settings):
             bar.addAction(a)
         bar.widgetForAction(self.a_capture).setObjectName("primary")
         bar.widgetForAction(self.a_copy).setObjectName("outline")
         bar.widgetForAction(self.a_clear).setObjectName("closePicture")
         bar.widgetForAction(self.a_settings).setObjectName("last")
+        # addAction showed/polished these before their selector names existed.
+        # Re-evaluate those two rules now; no native-style painting fallback.
+        for action in (self.a_copy, self.a_clear):
+            button = bar.widgetForAction(action)
+            button.style().unpolish(button)
+            button.style().polish(button)
         self.main_bar = bar
         base = frozenset(a for a in bar.actions() if a.text() in ICON_ONLY)
         bar.set_levels([base, base | {self.a_open, self.a_save},
@@ -1769,7 +1835,7 @@ class MainWindow(QMainWindow):
         """Every icon the window shows, in the current theme's inks (built
         again when the theme changes)."""
         for a in (self.a_capture, self.a_open, self.a_save,
-                  self.a_copy, self.a_clear, self.a_undo, self.a_redo,
+                  self.a_copy, self.a_recent_toggle, self.a_clear, self.a_undo, self.a_redo,
                   self.a_settings,
                   *self.tool_actions.values(), self.a_dup, self.a_front,
                   self.a_back, self.a_delete):
@@ -2087,6 +2153,8 @@ class MainWindow(QMainWindow):
         old = self._bound
         if old is not None and old is not doc and old.path:
             self.autosave_now(old, end_edit=True)   # its last edit, kept
+        if old is not None and old is not doc:
+            self._flush_auto_copy()
         doc.setParent(self)
         self.doc = self._bound = doc
         self.undo_group.addStack(doc.undo_stack)
@@ -2094,6 +2162,7 @@ class MainWindow(QMainWindow):
         doc.selectionChanged.connect(self.refresh_props)
         doc.undo_stack.indexChanged.connect(self._doc_changed)
         doc.undo_stack.indexChanged.connect(self._schedule_autosave)
+        doc.undo_stack.indexChanged.connect(self._schedule_auto_copy)
         doc.undo_stack.cleanChanged.connect(self.update_title)
         doc.editingChanged.connect(self._editing_changed)
         self.view.set_document(doc)
@@ -2106,6 +2175,7 @@ class MainWindow(QMainWindow):
             old.selectionChanged.disconnect(self.refresh_props)
             old.undo_stack.indexChanged.disconnect(self._doc_changed)
             old.undo_stack.indexChanged.disconnect(self._schedule_autosave)
+            old.undo_stack.indexChanged.disconnect(self._schedule_auto_copy)
             old.undo_stack.cleanChanged.disconnect(self.update_title)
             old.editingChanged.disconnect(self._editing_changed)
             self.undo_group.removeStack(old.undo_stack)
@@ -2865,6 +2935,7 @@ class MainWindow(QMainWindow):
             self.tray = TrayController(self, app_icon())
 
     def hideEvent(self, event):
+        self._flush_auto_copy()
         self._ensure_tray()
         super().hideEvent(event)
 
@@ -3055,9 +3126,83 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Picture closed", 3000)
 
     def copy_image(self) -> None:
-        QApplication.clipboard().setImage(self.doc.render_image())
+        self._copy_picture()
         self._exported()
         self.statusBar().showMessage("Copied — paste it anywhere", 2000)
+
+    def _copy_picture(self, *, automatic=False) -> bool:
+        """The existing image payload, plus an opaque per-document marker."""
+        global _last_clipboard_copy
+        self._auto_copy_timer.stop()
+        doc = self.doc
+        picture = doc.render_image()
+        clipboard = QApplication.clipboard()
+        if not hasattr(clipboard, "setMimeData"):
+            # An image-only adapter can do explicit copies, never auto-copy.
+            if automatic:
+                return False
+            clipboard.setImage(picture)
+            return True
+        if not hasattr(doc, "_clipboard_token"):
+            doc._clipboard_token = uuid.uuid4().hex.encode("ascii")
+        mime = QMimeData()
+        mime.setImageData(picture)  # same image data as QClipboard.setImage
+        mime.setData(CLIPBOARD_PICTURE_FORMAT, doc._clipboard_token)
+        pixels = picture.convertToFormat(QImage.Format_RGBA8888)
+        # Rendering can take time. A copy made elsewhere DURING that work wins.
+        if automatic and (not self.quick_copy() or not self._clipboard_still_ours()):
+            return False
+        doc._clipboard_changes = doc.changes
+        doc._clipboard_image = pixels
+        _last_clipboard_copy = (doc._clipboard_token, pixels)
+        # ASSUMES: the system clipboard is unchanged between this final
+        # synchronous check and setMimeData; Qt offers no compare-and-set.
+        clipboard.setMimeData(mime)
+        return True
+
+    def _clipboard_still_ours(self) -> bool:
+        doc = self.doc
+        token = getattr(doc, "_clipboard_token", None)
+        clipboard = QApplication.clipboard()
+        if token is None or not hasattr(clipboard, "mimeData"):
+            return False
+        # ASSUMES: Qt's cocoa (macOS), windows, xcb and wayland (Linux)
+        # clipboard backends round-trip private MIME bytes with the image.
+        # Missing/stripped/unknown data fails closed, including on other QPAs.
+        mime = clipboard.mimeData()
+        if (mime is None or not mime.hasImage()
+                or bytes(mime.data(CLIPBOARD_PICTURE_FORMAT)) != token):
+            return False
+        # ASSUMES: another program replacing an image doesn't forge our
+        # random per-picture token AND its previous image. A copied token
+        # with different pixels is insufficient; image equality alone too.
+        picture = mime.imageData()
+        return (isinstance(picture, QImage)
+                and picture.convertToFormat(QImage.Format_RGBA8888) == doc._clipboard_image)
+
+    def _schedule_auto_copy(self, *_):
+        if self.quick_copy() and self._clipboard_still_ours():
+            self._auto_copy_timer.start()
+
+    def _flush_auto_copy(self):
+        if not self._auto_copy_timer.isActive():
+            return
+        self._auto_copy_timer.stop()
+        self._auto_copy_if_ours()
+
+    def _auto_copy_if_ours(self):
+        if (not self.quick_copy() or not self._clipboard_still_ours()
+                or self.doc.changes == getattr(self.doc, "_clipboard_changes", None)):
+            return
+        if not self._copy_picture(automatic=True):
+            return
+        # An automatic refresh never changes the save/discard decision.
+        self.statusBar().showMessage(
+            f"Copied with your marks — {key_words(QKeySequence(QKeySequence.Paste))} to paste")
+
+    def _copy_on_inactive(self, state):
+        if state != Qt.ApplicationActive:
+            self._flush_auto_copy()
 
     # -- files ------------------------------------------------------------
     def _folder(self, kind: str) -> Path:
@@ -3510,6 +3655,7 @@ class MainWindow(QMainWindow):
         if self._capture is not None or self._capture_pending or not self.maybe_discard():
             event.ignore()
             return
+        self._flush_auto_copy()
         recent.writer().waitForDone()   # every edit on disk first
         # ASSUMES: waitForDone() has returned, so this document's last write
         # has ended and its outcome is set; its queued signal may not have
@@ -3640,7 +3786,7 @@ class MainWindow(QMainWindow):
             self.recent.file_capture(result.image, path=png, keep=count)
         size = f"{result.image.width()} × {result.image.height()}"
         if self.quick_copy():           # quick capture: straight out
-            QApplication.clipboard().setImage(self.doc.render_image())
+            self._copy_picture()
             self._exported()
             self.statusBar().showMessage(f"Copied {size} — {key_words(QKeySequence(QKeySequence.Paste))} to paste")
             if self.quick_minimize() and self._capture_was_visible:

@@ -134,7 +134,7 @@ def test_r33_resting_faces_order_and_selected_mark(editor, qapp, name):
     settle(w, qapp, 1100)
     assert theme.tokens()["capture-icon"] == theme.tokens()["link"]
     assert [a.text() for a in w.main_bar.actions() if a.text()] == [
-        "Capture", "Open…", "Save…", "Copy image", "Close picture", "Undo", "Redo", "Settings…"]
+        "Capture", "Open…", "Save…", "Copy image", "Recent", "Close picture", "Undo", "Redo", "Settings…"]
     assert button(w, w.a_copy).objectName() == "outline"
     assert button(w, w.a_clear).objectName() == "closePicture"
     for a in (w.a_capture, w.a_copy):

@@ -350,7 +350,7 @@ def test_the_toolbars_are_two_rows_then_the_properties(window):
     bars = {b.objectName(): b for b in window.findChildren(QToolBar)}
     assert set(bars) == {"main", "tools", "properties"}
     assert toolbar_texts(bars["main"]) == [
-        "Capture", "Open…", "Save…", "Copy image", "<>", "|", "Close picture",
+        "Capture", "Open…", "Save…", "Copy image", "<>", "|", "Recent", "Close picture",
         "Undo", "Redo", "Settings…"]
     assert toolbar_texts(bars["tools"]) == [
         "Select", "Text", "Callout", "Rect", "Ellipse", "Arrow", "Highlight",
@@ -552,7 +552,7 @@ def test_toolbar_actions_have_icons_and_labels(window):
             assert any(img.pixelColor(x, y).alpha() > 0
                        for x in range(img.width())
                        for y in range(img.height())), a.text()
-    assert len(seen) == 21 and set(seen) == set(TOOLBAR_ICONS)
+    assert len(seen) == 22 and set(seen) == set(TOOLBAR_ICONS)
     for key, b in window.align_buttons.items():
         assert (ICON_DIR / f"{ALIGN_ICONS[key]}.svg").is_file()
         assert not b.icon().isNull()

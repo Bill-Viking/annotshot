@@ -174,6 +174,8 @@ def test_g5_every_icon_is_named(editor, qapp, name):
                 word = label.split()[0].rstrip("…")
                 if action in (window.a_dup, window.a_front, window.a_back, window.a_delete):
                     assert action.toolTip() == "Select an object first"
+                elif action is window.a_recent_toggle:
+                    assert action.toolTip() == "Show or hide Recent captures"
                 else:
                     assert action.toolTip().startswith(word), action.text()
 

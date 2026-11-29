@@ -12,8 +12,9 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QFont, QGuiApplication, QKeySequence, QPainter,
-                           QMouseEvent, QPainterPath, QPen, QTransform)
+from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QGuiApplication, QImage,
+                           QKeySequence, QPainter, QMouseEvent, QPainterPath,
+                           QPen, QTransform)
 from PySide6.QtWidgets import QGraphicsRectItem, QGraphicsView, QMenu
 
 from . import theme
@@ -428,6 +429,53 @@ class EditorView(QGraphicsView):
         else:
             self._preview.set_geom(drag_geom(self.tool, p0, p1))
 
+    def _new_text_colour(self, item: BaseItem) -> None:
+        """Choose ink once, before creation enters the undo stack.
+
+        ASSUMES: black/white with no fill can follow the picture; any other
+        ink or any visible fill is a person's style and must stay as set.
+        Automatic choices belong to this object, never the tool settings.
+        """
+        if (item.KIND not in ("text", "callout")
+                or item.props["text_color"].lower() not in ("#000000", "#ffffff")
+                or QColor(item.props["fill_color"]).alpha() != 0):
+            return
+        height = QFontMetricsF(item.editor.font()).height()
+        origin = item.editor.mapToScene(QPointF(0, 0))
+        source = QRectF(origin.x(), origin.y(), 6 * height, height).intersected(
+            QRectF(self.doc.base.rect()))
+        if source.isEmpty():
+            return
+        patch = QImage(math.ceil(source.width()), math.ceil(source.height()),
+                       QImage.Format_RGB888)
+        patch.fill(Qt.black)
+        # The preview is already in the scene. Hide it, including its
+        # editor, and suppress selection furniture on the existing marks.
+        visible, rendering = item.isVisible(), self.doc.rendering
+        item.setVisible(False)
+        self.doc.rendering = True
+        painter = QPainter(patch)
+        try:
+            painter.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+            self.doc.render(painter, QRectF(patch.rect()), source, Qt.IgnoreAspectRatio)
+        finally:
+            painter.end()
+            self.doc.rendering = rendering
+            item.setVisible(visible)
+        data, stride = patch.constBits(), patch.bytesPerLine()
+        channels = [sum(sum(data[y * stride + c:y * stride + patch.width() * 3:3])
+                        for y in range(patch.height()))
+                    / (255 * patch.width() * patch.height()) for c in range(3)]
+
+        def linear(c):
+            return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+        luminance = sum(weight * linear(c) for weight, c in zip(
+            (0.2126, 0.7152, 0.0722), channels))
+        black, white = (luminance + 0.05) / 0.05, 1.05 / (luminance + 0.05)
+        if black != white:  # a tie keeps the starting colour
+            item.apply_props({"text_color": "#000000" if black > white else "#FFFFFF"})
+
     def _finish_tool(self, dragged: bool, p0: QPointF, p1: QPointF) -> None:
         item, tool = self._preview, self.tool
         self._press = self._preview = None
@@ -451,6 +499,7 @@ class EditorView(QGraphicsView):
                 item = None
             else:
                 item.set_geom(geom)
+                self._new_text_colour(item)
                 self.doc.add_items([item], f"Add {item.LABEL}")
         if tool is Tool.CROP or item is not None:
             # Switch before opening a live caret: set_tool ends typing.
