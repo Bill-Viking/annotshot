@@ -8,7 +8,7 @@ import sys
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QRect, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QMimeData, QPointF, QRect, Qt
 from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QAbstractButton, QApplication, QMessageBox
@@ -18,6 +18,7 @@ from annotshot.app import make_app
 from annotshot.items import RectItem
 from annotshot.mainwindow import MainWindow
 from annotshot.scene import Document
+from annotshot.tools import Tool
 
 
 def settle(qapp, ms=0):
@@ -62,6 +63,100 @@ def image():
 
 def rendered(w):
     return w.doc.render_image().convertToFormat(QImage.Format_RGBA8888)
+
+
+def assert_s63_typing_survives_timer(w, qapp, tool):
+    assert qapp.platformName() == "offscreen"
+    w.copy_image()
+    before = image()
+    QTest.mouseClick(w.tools_bar.widgetForAction(w.tool_actions[tool]), Qt.LeftButton)
+    point = w.view.mapFromScene(QPointF(80, 80))
+    QTest.mouseClick(w.view.viewport(), Qt.LeftButton, pos=point)
+    item = w.doc.editing_item
+    assert item is not None and item.editor.hasFocus()
+    settle(qapp, 400)
+    assert w.doc.is_editing(), "the timed copy must leave the caret open"
+    assert item.editor.hasFocus()
+    assert image() == before, "typing must not refresh the clipboard"
+    QTest.keyClicks(w.view.viewport(), "Words stay")
+    assert item.editor.toPlainText() == "Words stay"
+    w.doc.end_text_edit()
+    settle(qapp, 400)
+    assert image() != before
+    assert image() == rendered(w)
+
+
+def test_s63_a_text_keeps_typing_after_timer(window, qapp):
+    assert_s63_typing_survives_timer(window, qapp, Tool.TEXT)
+
+
+def test_s63_b_callout_keeps_typing_after_timer(window, qapp):
+    assert_s63_typing_survives_timer(window, qapp, Tool.CALLOUT)
+
+
+@pytest.mark.parametrize("finish", ("cancel", "release"))
+def test_s63_c_pending_copy_never_catches_second_rect(window, qapp, finish):
+    w = window
+    assert qapp.platformName() == "offscreen"
+    w.copy_image()
+    before = image()
+    viewport = w.view.viewport()
+    QTest.mouseClick(w.tools_bar.widgetForAction(w.tool_actions[Tool.RECT]), Qt.LeftButton)
+    first = w.view.mapFromScene(QPointF(30, 30))
+    first_end = w.view.mapFromScene(QPointF(180, 120))
+    QTest.mousePress(viewport, Qt.LeftButton, pos=first)
+    QTest.mouseMove(viewport, first_end)
+    QTest.mouseRelease(viewport, Qt.LeftButton, pos=first_end)
+    first_finished = time.monotonic()
+    assert len(w.doc.annotation_items()) == 1
+    expected = rendered(w)
+    assert expected != before, "the first Rect must change the rendered pixels"
+    assert w._auto_copy_timer.isActive()
+    QTest.mouseClick(w.tools_bar.widgetForAction(w.tool_actions[Tool.RECT]), Qt.LeftButton)
+    second = w.view.mapFromScene(QPointF(320, 190))
+    second_end = w.view.mapFromScene(QPointF(520, 290))
+    QTest.mousePress(viewport, Qt.LeftButton, pos=second)
+    assert time.monotonic() - first_finished < .250, "second press must be within 250 ms"
+    QTest.mouseMove(viewport, second_end)
+    assert w._auto_copy_timer.remainingTime() > 0, "second press must precede the tick"
+    assert w.view._press is not None and w.view._preview is not None
+    try:
+        settle(qapp, 400)
+        assert image() == before, "clipboard pixels must stay unchanged throughout the drag"
+    finally:
+        if finish == "cancel":
+            QTest.mouseClick(viewport, Qt.RightButton, pos=second_end)
+        QTest.mouseRelease(viewport, Qt.LeftButton, pos=second_end)
+    assert w.view._preview is None
+    items = w.doc.annotation_items()
+    assert len(items) == (1 if finish == "cancel" else 2)
+    assert all(isinstance(item, RectItem) for item in items)
+    settle(qapp, 400)
+    assert image() == rendered(w)
+    if finish == "cancel":
+        assert image() == expected
+    else:
+        assert image() != expected, "both finished Rects must reach the clipboard"
+
+
+def test_s63_d_inactive_ends_typing_and_copies_words(window, qapp):
+    w = window
+    assert qapp.platformName() == "offscreen"
+    w.copy_image()
+    before = image()
+    QTest.mouseClick(w.tools_bar.widgetForAction(w.tool_actions[Tool.TEXT]), Qt.LeftButton)
+    point = w.view.mapFromScene(QPointF(80, 80))
+    QTest.mouseClick(w.view.viewport(), Qt.LeftButton, pos=point)
+    item = w.doc.editing_item
+    assert item is not None
+    QTest.keyClicks(w.view.viewport(), "Words on leaving")
+    assert item.editor.toPlainText() == "Words on leaving" and w.doc.is_editing()
+    w._copy_on_inactive(Qt.ApplicationInactive)
+    assert not w.doc.is_editing()
+    assert item.props["text"] == "Words on leaving"
+    assert w.doc.undo_stack.count() == 2, "placement plus one undo step for typing"
+    assert image() != before
+    assert image() == rendered(w)
 
 
 def recent_button(w):

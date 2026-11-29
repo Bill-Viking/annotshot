@@ -76,6 +76,20 @@ CLIPBOARD_PICTURE_FORMAT = "application/x-annotshot-picture-token"
 _last_clipboard_copy = None         # token and pixels, never a widget/document
 
 
+def _is_opaque(image: QImage) -> bool:
+    """Read every pixel's alpha, excluding any scan-line padding."""
+    pixels = image.convertToFormat(QImage.Format_RGBA8888)
+    if pixels.isNull():
+        return True
+    data = bytes(pixels.constBits())
+    width, height = pixels.width(), pixels.height()
+    stride = pixels.bytesPerLine()
+    if stride == width * 4:
+        return data[3::4].count(255) == width * height
+    return all(data[row + 3:row + width * 4:4].count(255) == width
+               for row in range(0, stride * height, stride))
+
+
 def _release_clipboard_image():
     """Leave Qt-owned image data at exit, without replacing foreign content.
 
@@ -1112,7 +1126,7 @@ class MainWindow(QMainWindow):
         self._auto_copy_timer = QTimer(self)
         self._auto_copy_timer.setSingleShot(True)
         self._auto_copy_timer.setInterval(AUTO_COPY_MS)
-        self._auto_copy_timer.timeout.connect(self._auto_copy_if_ours)
+        self._auto_copy_timer.timeout.connect(self._auto_copy_tick)
         QApplication.instance().applicationStateChanged.connect(self._copy_on_inactive)
         QApplication.instance().aboutToQuit.connect(self._flush_auto_copy)
         self._saver = recent._Saver(self)
@@ -3136,19 +3150,23 @@ class MainWindow(QMainWindow):
         self._auto_copy_timer.stop()
         doc = self.doc
         picture = doc.render_image()
+        pixels = picture.convertToFormat(QImage.Format_RGBA8888)
+        # Drop unused alpha so repeated copies reach every Windows image format.
+        # ASSUMES: Qt on Windows serves stale CF_DIBV5 and CF_BITMAP for a second copy of a picture with an alpha channel.
+        clipboard_picture = (picture.convertToFormat(QImage.Format_RGB32)
+                             if _is_opaque(pixels) else picture)
         clipboard = QApplication.clipboard()
         if not hasattr(clipboard, "setMimeData"):
             # An image-only adapter can do explicit copies, never auto-copy.
             if automatic:
                 return False
-            clipboard.setImage(picture)
+            clipboard.setImage(clipboard_picture)
             return True
         if not hasattr(doc, "_clipboard_token"):
             doc._clipboard_token = uuid.uuid4().hex.encode("ascii")
         mime = QMimeData()
-        mime.setImageData(picture)  # same image data as QClipboard.setImage
+        mime.setImageData(clipboard_picture)  # same image data as QClipboard.setImage
         mime.setData(CLIPBOARD_PICTURE_FORMAT, doc._clipboard_token)
-        pixels = picture.convertToFormat(QImage.Format_RGBA8888)
         # Rendering can take time. A copy made elsewhere DURING that work wins.
         if automatic and (not self.quick_copy() or not self._clipboard_still_ours()):
             return False
@@ -3183,6 +3201,14 @@ class MainWindow(QMainWindow):
     def _schedule_auto_copy(self, *_):
         if self.quick_copy() and self._clipboard_still_ours():
             self._auto_copy_timer.start()
+
+    def _auto_copy_tick(self):
+        v = self.view
+        if (self.doc.is_editing() or v._press is not None
+                or v._handle_drag is not None or v._before is not None):
+            self._auto_copy_timer.start()
+            return
+        self._auto_copy_if_ours()
 
     def _flush_auto_copy(self):
         if not self._auto_copy_timer.isActive():
