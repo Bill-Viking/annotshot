@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
                                QVBoxLayout, QWidget)
 
 from . import __version__
-from .feedback import CHOOSER_URL
+from . import feedback as feedback_support
 from .keywords import key_words
 
 PUBLISHER = "Bill Moldestad"
@@ -30,7 +30,8 @@ PRIVACY_SUMMARY = (
     "Annotshot captures and edits pictures on your computer. By default, it keeps "
     "each capture in Recent captures and copies it to the clipboard. You can turn "
     "either option off in Settings… → Capture. Turning off Recent leaves earlier "
-    "pictures in place. Opening the feedback page does not attach your screenshot.")
+    "pictures in place. Send feedback shows our address and version details; "
+    "it sends nothing.")
 NO_PRIVACY = ("This copy of Annotshot could not open the full privacy page. "
               "Choose Open on GitHub to read it online.")
 ABOUT_LINE = ("Capture a region or a window, annotate it, copy or save it, "
@@ -44,7 +45,7 @@ ICON_SIZE = 64
 
 
 def open_url(url: str) -> bool:
-    """Open a page in the browser (the one place the app does)."""
+    """Ask the system to open a web page or a mail draft."""
     return QDesktopServices.openUrl(QUrl(url))
 
 
@@ -135,9 +136,8 @@ def about_widget(parent=None, on_help=None) -> QWidget:
     box.addWidget(link)
     feedback = QPushButton("Send feedback…", w)
     feedback.setObjectName("feedbackButton")
-    feedback.setToolTip("Report a bug or suggest an improvement — opens the "
-                        "feedback page in your browser")
-    feedback.clicked.connect(lambda: open_url(CHOOSER_URL))
+    feedback.setToolTip(feedback_support.TIP)
+    feedback.clicked.connect(lambda: feedback_support.FeedbackBox(w.window()).open())
     box.addWidget(feedback)
     box.addWidget(QLabel(LICENCE_LINE, w))
     buttons = QHBoxLayout()
@@ -299,8 +299,8 @@ class HelpWindow(QDialog):
         self.github.setToolTip(MANUAL_URL)
         self.github.clicked.connect(lambda: open_url(MANUAL_URL))
         self.report = QPushButton("Report a problem", self)
-        self.report.setToolTip(ISSUES_URL)
-        self.report.clicked.connect(lambda: open_url(ISSUES_URL))
+        self.report.setToolTip(feedback_support.TIP)
+        self.report.clicked.connect(lambda: feedback_support.FeedbackBox(self).open())
         close = QDialogButtonBox(QDialogButtonBox.Close, self)
         close.rejected.connect(self.reject)
         bottom = QHBoxLayout()

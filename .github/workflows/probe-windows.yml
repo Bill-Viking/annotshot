@@ -1,6 +1,6 @@
-# Temporary: runs Quit and the two test files on a real Windows machine.
-# The public cut clears this file each time: copy it back to .github/workflows/ after every cut.
-name: probe Quit and two test files on Windows
+# Temporary: renders Settings > Capture on a real Windows machine for the privacy page's picture.
+# The public cut clears this file each time. Delete this branch before the release.
+name: probe Recent on Windows
 
 on:
   push:
@@ -11,9 +11,9 @@ permissions:
 
 jobs:
   recent_windows:
-    name: Quit and two test files (windows)
+    name: the Settings picture (windows)
     runs-on: windows-latest
-    timeout-minutes: 55
+    timeout-minutes: 15
     defaults:
       run:
         shell: bash
@@ -25,18 +25,22 @@ jobs:
       - name: Python packages
         run: |
           python -m pip install --upgrade pip
-          python -m pip install "PySide6-Essentials==6.12.0" "python-docx==1.2.0" "python-pptx==1.0.2" "lxml==6.1.3" "pillow==13.0.0" "typing_extensions==4.16.0" "xlsxwriter==3.3.1" pytest
+          python -m pip install "PySide6-Essentials==6.12.0" "python-docx==1.2.0" "python-pptx==1.0.2" "lxml==6.1.3" "pillow==13.0.0" "typing_extensions==4.16.0" "xlsxwriter==3.3.1"
       - name: Windows version
         run: python -c "import sys, platform; print(sys.version); print(platform.platform())" | tee out-version.txt
-      - name: Quit proof, real platform
-        if: always()
+      - name: The Settings picture, real platform
         timeout-minutes: 5
+        env:
+          PRIVACY_INI: ${{ runner.temp }}\privacy-shot.ini
+          PRIVACY_OUT: out-capture-settings-windows.png
         run: |
           set -o pipefail
-          python -X faulthandler quit-proof-windows.py --drive 2>&1 | tee out-quit.txt
+          python -X faulthandler -c "import runpy; runpy.run_path('privacy-shot-windows.py', run_name='__main__')" 2>&1 | tee out-shot.txt
       - name: Keep the outputs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: probe-outputs
-          path: out-*.txt
+          path: |
+            out-*.txt
+            out-*.png

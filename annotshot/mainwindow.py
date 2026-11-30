@@ -1118,6 +1118,7 @@ class MainWindow(QMainWindow):
         self.view.toolDone.connect(
             lambda: self.tool_actions[Tool.SELECT].setChecked(True))
         self.view.menu_actions = self.menu_actions
+        self._failure_status_doc = None
         self._autosave_timer = QTimer(self)
         self._autosave_timer.setSingleShot(True)
         self._autosave_timer.setInterval(AUTOSAVE_MS)
@@ -1489,6 +1490,12 @@ class MainWindow(QMainWindow):
                 return
             self._autosave_timer.start()
 
+    def _show_keep_failed(self, doc, why):
+        doc._keep_failed = True
+        doc._keep_failed_gen = doc.changes
+        self._failure_status_doc = doc
+        self.statusBar().showMessage(AUTOSAVE_FAILED.format(why=why), 10000)
+
     def _protect_recent_edit(self, doc):
         if doc in self._pending_edits:
             return True
@@ -1506,15 +1513,15 @@ class MainWindow(QMainWindow):
             doc._recent_retry_path = path
             doc.path = None
             self._autosave_timer.stop()
-            self.statusBar().showMessage(AUTOSAVE_FAILED.format(why=str(error)), 10000)
+            self._show_keep_failed(doc, str(error))
             self.update_title()
             return False
         doc.path = str(path)
         doc._recent_retry_path = None
         self._pending_edits[doc] = [hold]
         if hold.marker is None:
-            self.statusBar().showMessage(AUTOSAVE_FAILED.format(
-                why="the pending marker could not be written; the original remains protected"), 10000)
+            self._show_keep_failed(
+                doc, "the pending marker could not be written; the original remains protected")
         return True
 
     def autosave_now(self, doc: Document | None = None, end_edit: bool = False,
@@ -1554,6 +1561,13 @@ class MainWindow(QMainWindow):
         key = (doc, gen, path)
         self._save_jobs.discard(key)
         self._edit_jobs.pop(key, None)
+        if shiboken6.isValid(doc) and gen >= getattr(doc, "_keep_failed_gen", -1):
+            doc._keep_failed = False
+            if (self._failure_status_doc is doc
+                    and self.statusBar().currentMessage().startswith(
+                        "Could not keep your changes to this picture: ")):
+                self.statusBar().clearMessage()
+                self._failure_status_doc = None
         if (shiboken6.isValid(doc) and doc.path == path and doc.changes == gen
                 and not getattr(getattr(doc, '_recent_source', None), 'conflicted', False)):
             doc.undo_stack.setClean()
@@ -1584,7 +1598,7 @@ class MainWindow(QMainWindow):
             self._pending_edits.setdefault(doc, []).extend(markers)
         if shiboken6.isValid(doc) and doc.written == gen:
             doc.written = -1
-        self.statusBar().showMessage(AUTOSAVE_FAILED.format(why=why), 10000)
+        self._show_keep_failed(doc, why)
         if self._restart_pending and self._restart_save == key:
             self._restart_pending = False
             self._restart_save = None
@@ -1608,7 +1622,7 @@ class MainWindow(QMainWindow):
         if doc is self.doc:
             self._autosave_timer.stop()
             self.update_title()
-        self.statusBar().showMessage(AUTOSAVE_FAILED.format(why=why), 10000)
+        self._show_keep_failed(doc, why)
 
     def changeEvent(self, event):       # noqa: N802 - Qt's name
         if event.type() == QEvent.ActivationChange and \
@@ -1741,8 +1755,7 @@ class MainWindow(QMainWindow):
         self._privacy_focus = None
         self.a_feedback = self._act(
             "Send feedback…", self.send_feedback,
-            tip="Report a bug or suggest an improvement — opens the feedback "
-                "page in your browser")
+            tip=feedback.TIP)
         self.a_feedback.setMenuRole(QAction.NoRole)
         self.a_about = self._act("About Annotshot…", self.show_about,
                                  tip="About Annotshot — version, publisher, "
@@ -2986,8 +2999,7 @@ class MainWindow(QMainWindow):
             self._quitting = False
 
     def send_feedback(self) -> None:
-        from .help import open_url
-        open_url(feedback.CHOOSER_URL)
+        feedback.FeedbackBox(self).open()
 
     def show_about(self) -> None:
         from .help import AboutDialog
@@ -3222,6 +3234,9 @@ class MainWindow(QMainWindow):
             return
         if not self._copy_picture(automatic=True):
             return
+        # Copying still refreshes the picture, but cannot hide a failed save.
+        if getattr(self.doc, "_keep_failed", False):
+            return
         # An automatic refresh never changes the save/discard decision.
         self.statusBar().showMessage(
             f"Copied with your marks — {key_words(QKeySequence(QKeySequence.Paste))} to paste")
@@ -3239,7 +3254,13 @@ class MainWindow(QMainWindow):
             usable = lambda p: p.is_dir() and os.access(
                 p, os.R_OK | os.W_OK | os.X_OK)
             if remembered and usable(Path(remembered)):
-                return Path(remembered)
+                folder = Path(remembered)
+                try:
+                    if not self.recent_store.contains_destination(
+                            folder / ".annotshot-save-probe"):
+                        return folder
+                except Exception:
+                    pass
             folder = default_directory()
             try:
                 folder.mkdir(parents=True, exist_ok=True)
@@ -3470,6 +3491,7 @@ class MainWindow(QMainWindow):
         except OSError as e:
             self._warn(f"Could not write {path}: {e}")
             return False
+        doc._keep_failed = False
         if doc is self.doc:
             self._exported()
         self.statusBar().showMessage(f"Saved {Path(path).name}", 3000)
@@ -3501,6 +3523,7 @@ class MainWindow(QMainWindow):
             # their own kinds (zip, XML) as well as OSError
             self._warn(f"Could not save {Path(path).name}:\n{e}")
             return False
+        doc._keep_failed = False
         if doc is self.doc:
             self._exported()
         self.statusBar().showMessage(f"Saved {Path(path).name}", 3000)
@@ -3549,6 +3572,7 @@ class MainWindow(QMainWindow):
                 self._detach_recent_conflict(self.doc, path, str(e))
             self._warn(f"Could not save the editable file:\n{e}")
             return False
+        doc._keep_failed = False
         self._remember("project", path)
         self.update_title()
         self.statusBar().showMessage(f"Saved {Path(path).name}", 3000)

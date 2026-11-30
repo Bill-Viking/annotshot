@@ -409,7 +409,7 @@ class SettingsDialog(QDialog):
         box.addSpacing(8)
         box.addWidget(note)
         box.addSpacing(16)
-        self.count_control = recent.CaptureCountControl(w, page)
+        self.count_control = recent.CaptureCountControl(w, page, earlier=True)
         self.keep_recent = self.count_control.spin
         box.addWidget(self.count_control)
         self.keep_running = QCheckBox(

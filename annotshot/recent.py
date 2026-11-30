@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import os
 import ctypes
+import errno
 import hashlib
 import io
 import json
@@ -49,7 +50,6 @@ from . import theme
 KEEP = 12
 TITLE = "Recent captures"
 SETTING = "recent/keep"                 # QSettings key: file each capture
-KEEP_TEXT = f"Keep the last {KEEP} captures in the Recent pane"
 COUNT_SETTING = "recent/count-v1"
 FIRST_WELCOME = "recent/first-welcome-v1"
 COUNT_ERROR = "Enter a whole number from 0 to 100."
@@ -236,9 +236,13 @@ class CountSpinBox(QAbstractSpinBox):
 
 
 class CaptureCountControl(QWidget):
-    def __init__(self, window, parent=None):
+    def __init__(self, window, parent=None, *, earlier=False):
         super().__init__(parent)
         self.window_ = window
+        # Settings names pictures an earlier version kept (they never
+        # expire). The first Welcome is shown only while Recent is empty
+        # (fresh_profile), so that sentence would be about nothing there.
+        self.earlier_ = earlier
         box = QVBoxLayout(self)
         box.setContentsMargins(0, 0, 0, 0)
         box.setSpacing(4)
@@ -270,8 +274,12 @@ class CaptureCountControl(QWidget):
         self.error.hide()
         self.note.setText(PAUSED_TEXT if number is None else
                           "New captures won’t be kept." if number == 0 else
-                          f"Recent keeps the newest {number} captures. When the next "
-                          "capture is saved to Recent, older ones without edits are removed.")
+                          "Recent keeps the newest " +
+                          ("capture" if number == 1 else f"{number} captures") +
+                          ". When the next capture is saved to Recent, older ones "
+                          "without edits are removed." +
+                          (" Pictures from an earlier version stay until you "
+                           "delete them." if self.earlier_ else ""))
         self.spin.setAccessibleDescription(self.note.text())
 
     def commit(self):
@@ -411,7 +419,24 @@ def _rename_noreplace(source, src, destination, dst):
     # simulate another platform's UI by changing sys.platform.
     if _native_rename(source.fd, os.fsencode(src), destination.fd, os.fsencode(dst), _RENAME_EXCLUSIVE):
         number = ctypes.get_errno()
-        raise OSError(number, os.strerror(number), str(destination.folder / dst))
+        error = OSError(number, os.strerror(number), str(destination.folder / dst))
+        if number not in (errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS):
+            raise error
+        try:
+            os.link(src, dst, src_dir_fd=source.fd, dst_dir_fd=destination.fd,
+                    follow_symlinks=False)
+        except FileExistsError:
+            raise
+        except OSError:
+            raise error from None
+        try:
+            os.unlink(src, dir_fd=source.fd)
+        except OSError:
+            try:
+                os.unlink(dst, dir_fd=destination.fd)
+            except OSError:
+                pass
+            raise
 
 
 class _Root:
