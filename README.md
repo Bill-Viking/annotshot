@@ -116,7 +116,9 @@ No one has run the Linux build by hand yet: the release workflow builds it and r
 2. Drag a box around the part you want, or click a window to take all of it.
 3. Choose **Text** and click to type, or drag to set the box width. With automatic copying on, paste the marked screenshot straight into another app. You can also choose **Copy image** or **Save…**.
 
-The whole app, button by button: **[User manual](docs/USER-MANUAL.md)**.
+See the **[illustrated Windows guide](docs/QUICK-GUIDE.md)** for examples, including how to search your notes and control what stays on your computer.
+
+[Full user manual](docs/USER-MANUAL.md) · [How it stays private](docs/PRIVACY.md)
 
 ## More
 
