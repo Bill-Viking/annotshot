@@ -369,17 +369,28 @@ class SaveWriter:
         self.immediate = immediate
         self.jobs = []
         self.waits = 0
+        self.finished = set()
 
     def start(self, job):
         self.jobs.append(job)
         if self.immediate:
-            job.run()
+            self.finish()
 
     def finish(self):
-        self.jobs[-1].run()
+        job = self.jobs[-1]
+        if job not in self.finished:
+            self.finished.add(job)  # its signal can reenter waitForDone
+            job.run()
 
-    def waitForDone(self):
+    def waitForDone(self, msecs=-1):
         self.waits += 1
+        # Match QThreadPool's bounded wait and bool result. Round A settles
+        # workers in closeEvent; raising here escapes through Qt's callback.
+        for job in list(self.jobs):
+            if job not in self.finished:
+                self.finished.add(job)
+                job.run()
+        return True
 
 
 def edited_file(window, tmp_path):
@@ -405,6 +416,8 @@ def record_quit(window, qapp, monkeypatch):
 def test_capture_restart_failed_save_keeps_edits_and_retries(
         window, processes, monkeypatch, tmp_path, qapp, immediate, route):
     from annotshot import scene
+    callback_errors = []
+    monkeypatch.setattr(sys, 'excepthook', lambda *error: callback_errors.append(error))
     failed_close_questions = []
     monkeypatch.setattr(window, '_ask_failed_write',
                         lambda why: failed_close_questions.append(why) or 'cancel')
@@ -448,6 +461,7 @@ def test_capture_restart_failed_save_keeps_edits_and_retries(
     assert calls == ['quit'] and len(processes.detached) == 1
     assert len(Document.load(path).annotation_items()) == 1
     assert failed_close_questions == []  # restart recovers before it quits
+    assert not callback_errors, 'Qt callbacks must not hide a writer-double exception'
 
 
 @pytest.mark.parametrize('already_queued', [False, True])
@@ -594,16 +608,15 @@ def drag(view, a, b):
 
 
 @pytest.mark.parametrize('tool', [Tool.ARROW, Tool.RECT, Tool.ELLIPSE, Tool.HIGHLIGHT, Tool.CALLOUT, Tool.PEN])
-def test_two_objects_each_return_to_select(window, tool):
+def test_two_objects_without_picking_tool_again(window, tool):
     v, doc = window.view, window.doc
     window.tool_actions[tool].trigger()
     done = []
     v.toolDone.connect(lambda: done.append(1))
     for i, (a, b) in enumerate([((40, 40), (160, 110)), ((240, 150), (370, 250))], 1):
-        window.tool_actions[tool].trigger()
         drag(v, a, b)
         assert len(doc.annotation_items()) == i
-        assert v.tool is Tool.SELECT and window.tool_actions[Tool.SELECT].isChecked()
+        assert v.tool is tool and window.tool_actions[tool].isChecked()
         assert doc.selected() == ([] if tool is Tool.PEN else [doc.annotation_items()[-1]])
         if tool is Tool.CALLOUT:
             assert doc.is_editing()
@@ -612,26 +625,24 @@ def test_two_objects_each_return_to_select(window, tool):
 
 
 @pytest.mark.parametrize('tool', [Tool.TEXT, Tool.CALLOUT])
-def test_text_ending_press_only_ends_typing(window, tool):
+def test_next_text_press_commits_and_starts_typing(window, tool):
     v, doc = window.view, window.doc
     window.tool_actions[tool].trigger()
     QTest.mouseClick(v.viewport(), Qt.LeftButton, pos=v.mapFromScene(QPointF(40, 40)))
     QTest.keyClicks(v.viewport(), 'a second note')
     QTest.mouseClick(v.viewport(), Qt.LeftButton, pos=v.mapFromScene(QPointF(450, 250)))
-    assert len(doc.annotation_items()) == 1 and not doc.is_editing()
-    assert doc.annotation_items()[0].props['text'] == 'a second note'
-    assert v.tool is Tool.SELECT
-    QTest.mouseClick(v.viewport(), Qt.LeftButton, pos=v.mapFromScene(QPointF(450, 250)))
-    assert len(doc.annotation_items()) == 1
-    window.tool_actions[tool].trigger()
-    QTest.mouseClick(v.viewport(), Qt.LeftButton, pos=v.mapFromScene(QPointF(450, 250)))
     assert len(doc.annotation_items()) == 2 and doc.is_editing()
+    assert doc.annotation_items()[0].props['text'] == 'a second note'
+    assert v.tool is tool
+    QTest.keyClicks(v.viewport(), 'next')
+    assert doc.editing_item.editor.toPlainText() == 'next'
 
 
 def test_completed_shape_handle_resizes_one_undo_body_moves(window):
     v, doc = window.view, window.doc
     window.tool_actions[Tool.RECT].trigger()
     drag(v, (40, 40), (160, 110))
+    window.tool_actions[Tool.SELECT].trigger()
     item = doc.selected()[0]
     before, count = item.geom(), doc.undo_stack.count()
     handle = item.mapToScene(item.handle_points()[4])
@@ -891,6 +902,6 @@ def test_manual_matches_restart_and_sticky_tool_words():
     assert manual.count('If capture is still blocked, click **Capture** and choose **Restart Annotshot** when offered.') == 1
     assert 'then quit Annotshot and start it again' not in manual
     assert 'then quit and reopen Annotshot' not in manual
-    assert 'A drawing tool stays selected until you choose another tool.' not in manual
-    assert 'After you place a shape or finish a pen stroke, Annotshot returns to **Select**.' in manual
+    assert 'Your drawing tool stays selected' in manual
+    assert 'After you place a shape or finish a pen stroke, Annotshot returns to **Select**.' not in manual
     assert 'Crop returns to **Select**.' in manual

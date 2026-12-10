@@ -429,12 +429,16 @@ def test_r19_pending_other_write_failure_is_reported(window, monkeypatch, tmp_pa
         raise OSError("disk full during queued write")
     monkeypatch.setattr(scene, "write_project", fail)
     window.autosave_now()
-    window._bind(Document())
-    calls = choose(monkeypatch, tmp_path / "must-not-exist.png")
-    save(window, b)
-    assert not calls and not (tmp_path / "must-not-exist.png").exists()
-    assert any("disk full during queued write" in w and b.stem in w
-               for w in window.save_warnings)
+    # s73 ruling: leaving a picture whose write failed asks the one
+    # failed-write question (1787); Cancel keeps the picture and its marks.
+    asked = []
+    monkeypatch.setattr(window, "_ask_failed_write",
+                        lambda why: asked.append(why) or "cancel")
+    assert not window._bind(Document())
+    assert asked == ["disk full during queued write"]
+    assert window.doc is doc
+    item = doc.annotation_items()[0]
+    assert item.props[item.key_for("border_width")] == 19
 
 
 @pytest.mark.parametrize("route", ["thumbnail", "editor"])
@@ -549,7 +553,7 @@ def test_f1_open_file_and_pair_refused_without_changing_a(
                       stack.isClean(), stack.needs_save(), a.changes, a.written,
                       window.isWindowModified())
     assert window.save_warnings == [
-        "That file belongs to Recent. Choose another name or folder."]
+        "That file is the picture you have open. Choose another name or folder."]
     assert_reoffered(calls, target, kind)
     assert remembered(window) == (None, None)
 
@@ -593,7 +597,7 @@ def test_f4_uppercase_kept_source_alias_is_protected(window, monkeypatch, tmp_pa
     assert remembered(window) == (None, None)
 
 
-def test_f4_listing_error_refuses_destination_and_reoffers(window, monkeypatch, tmp_path):
+def test_f4_listing_error_refuses_destination_before_picker(window, monkeypatch, tmp_path):
     b, _ = capture(window)
     target = tmp_path / "outside.png"
     def fail_recent():
@@ -602,8 +606,10 @@ def test_f4_listing_error_refuses_destination_and_reoffers(window, monkeypatch, 
     calls = correcting_picker(monkeypatch, target, 0)
     save(window, b)
     assert not target.exists()
-    assert any(str(target) in w and "Recent listing denied" in w for w in window.save_warnings)
-    assert_reoffered(calls, target, 0)
+    assert len(window.save_warnings) == 1
+    assert "Recent" in window.save_warnings[0]
+    assert "Recent listing denied" in window.save_warnings[0]
+    assert calls == []
     assert remembered(window) == (None, None)
 
 

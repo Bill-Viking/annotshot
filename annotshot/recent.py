@@ -32,6 +32,7 @@ import unicodedata
 import warnings
 import zipfile
 from dataclasses import dataclass, field
+from functools import wraps
 from pathlib import Path
 from typing import Callable
 from types import SimpleNamespace
@@ -42,7 +43,7 @@ from PySide6.QtGui import (QDesktopServices, QFont, QIcon, QImage,
                            QImageReader, QPainter, QPen, QPixmap)
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractSpinBox, QApplication, QDockWidget,
                                QLabel, QLineEdit, QListWidget, QListWidgetItem, QMenu,
-                               QMessageBox, QStyle, QStyledItemDelegate, QVBoxLayout,
+                               QMessageBox, QPushButton, QStyle, QStyledItemDelegate, QVBoxLayout,
                                QWidget)
 
 from . import theme
@@ -56,18 +57,34 @@ COUNT_ERROR = "Enter a whole number from 0 to 100."
 PAUSED_TEXT = "Recent keeping is paused. Choose a count to start again."
 THUMB = QSize(160, 90)                  # 16:9, letterboxed
 CURRENT_ROLE = Qt.UserRole + 1
+PREVIEW_ROLE = Qt.UserRole + 2
 DOCK_EDGES = (Qt.LeftDockWidgetArea, Qt.RightDockWidgetArea, Qt.BottomDockWidgetArea)
 EDGE_NAMES = dict(zip(DOCK_EDGES, ('left', 'right', 'bottom')))
 THUMB_GROUND = "#E9EDF1"                # Light's; the theme's "thumb-ground"
 TIME_INK = "#7A8591"                    # Light's; the theme's "time-ink"
 EMPTY_TEXT = "Your captures appear here."
-CLEAR_QUESTION = ("Remove all {count} captures from Recent captures, including captures outside the results? The pictures "
+CLEAR_QUESTION = ("Remove {count} from Recent captures{scope}? The pictures "
                   "in the Recent folder are deleted; files you saved "
                   "yourself are not touched.")
 FIND_SCOPE = "Search words you typed in Text or Callout."
 NO_MATCH_TEXT = "No annotations match. Find looks at words you typed with Text or Callout."
 MAX_FIND_META = 4 * 1024 * 1024
 MAX_FIND_DIRECTORY = 1024 * 1024
+# Small libraries retain their immediate preview. Larger cold displays yield
+# between individual decodes; a QGraphicsScene must stay on the UI thread.
+IMMEDIATE_PREVIEWS = 24
+
+
+def clear_question(count, filtered=False):
+    return CLEAR_QUESTION.format(
+        count='1 capture' if count == 1 else f'all {count} captures',
+        scope=', including captures outside the results' if filtered else '')
+
+
+def _captures(count):
+    return f'{count} capture' + ('' if count == 1 else 's')
+
+
 # The file names: an ISO date and time with '-' for ':' (Windows refuses a
 # colon in a file name) and milliseconds, so names sort by time.
 # ASSUMES: the files in the folder are named by stamp_name(); a file with any
@@ -133,8 +150,20 @@ def read_count(settings) -> int | None:
 def fresh_profile(settings, folder: Path) -> bool:
     # ASSUMES: startup has not yet written defaults. An uncertain inventory
     # is an established profile, never permission to offer setup or expire.
-    if not callable(getattr(settings, 'allKeys', None)) or settings.allKeys():
+    if not all(callable(getattr(settings, name, None)) for name in (
+            'allKeys', 'fallbacksEnabled', 'setFallbacksEnabled')):
         return False
+    # Native QSettings can include system-wide preferences in allKeys().
+    # Inspect only this profile, then restore the caller's lookup policy.
+    fallbacks = settings.fallbacksEnabled()
+    try:
+        settings.setFallbacksEnabled(False)
+        if settings.allKeys():
+            return False
+    except (OSError, RuntimeError):
+        return False
+    finally:
+        settings.setFallbacksEnabled(fallbacks)
     try:
         _root_identity(folder)
         return not any(folder.iterdir())
@@ -157,6 +186,7 @@ class CountSpinBox(QAbstractSpinBox):
         super().__init__(parent)
         self._value = KEEP
         self._draft_edited = False
+        self.setFocusPolicy(Qt.StrongFocus)  # a wheel must not acquire focus
         self.setAccessibleName("Captures to keep")
         self.lineEdit().installEventFilter(self)
         self.lineEdit().textEdited.connect(self._edited)
@@ -203,6 +233,12 @@ class CountSpinBox(QAbstractSpinBox):
         if self._value > 0:
             flags |= QAbstractSpinBox.StepDownEnabled
         return flags
+
+    def wheelEvent(self, event):
+        if not self.hasFocus() and not self.lineEdit().hasFocus():
+            event.ignore()
+            return
+        super().wheelEvent(event)
 
     def eventFilter(self, obj, event):
         if obj is self.lineEdit() and event.type() == QEvent.FocusOut:
@@ -422,6 +458,7 @@ def _rename_noreplace(source, src, destination, dst):
         error = OSError(number, os.strerror(number), str(destination.folder / dst))
         if number not in (errno.EINVAL, errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS):
             raise error
+        identity = _identity(source.stat(src))
         try:
             os.link(src, dst, src_dir_fd=source.fd, dst_dir_fd=destination.fd,
                     follow_symlinks=False)
@@ -430,10 +467,13 @@ def _rename_noreplace(source, src, destination, dst):
         except OSError:
             raise error from None
         try:
-            os.unlink(src, dir_fd=source.fd)
+            if (_identity(source.stat(src)) != identity
+                    or _identity(destination.stat(dst)) != identity):
+                raise OSError('Recent entry changed during link move')
+            source.unlink(src, identity)
         except OSError:
             try:
-                os.unlink(dst, dir_fd=destination.fd)
+                destination.unlink(dst, identity)
             except OSError:
                 pass
             raise
@@ -489,6 +529,12 @@ class _Root:
         if self.fd is not None:
             os.close(self.fd)
             self.fd = None
+
+    def duplicate(self):
+        root = object.__new__(_Root)
+        root.folder, root.identity = self.folder, self.identity
+        root.fd = os.dup(self.fd)
+        return root
 
     def __enter__(self):
         return self
@@ -557,12 +603,23 @@ class _Root:
         path, kw = self._args(name)
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600, **kw)
         try:
-            with os.fdopen(fd, 'wb', closefd=False) as output:
-                if output.write(data) != len(data):
-                    raise OSError('Recent record write was incomplete')
-                output.flush()
-                os.fsync(fd)
-            os.fchmod(fd, mode)
+            try:
+                with os.fdopen(fd, 'wb', closefd=False) as output:
+                    if output.write(data) != len(data):
+                        raise OSError('Recent record write was incomplete')
+                    output.flush()
+                    os.fsync(fd)
+                os.fchmod(fd, mode)
+            except BaseException:
+                # ASSUMES: a failed write has not yielded a revision to its
+                # caller. Remove only our still-open inode, never a replacement.
+                try:
+                    self.unlink(name, _identity(os.fstat(fd)))
+                except FileNotFoundError:
+                    pass
+                except OSError as error:
+                    warnings.warn(f'Failed write retained in {self.folder}: {error}', RuntimeWarning)
+                raise
             yield fd
         finally:
             os.close(fd)
@@ -590,29 +647,72 @@ class _Root:
         os.link(temporary, name, src_dir_fd=source.fd, dst_dir_fd=self.fd,
                 follow_symlinks=False)
 
-class _PosixStage(_Root):
+class _StageRecords:
+    def close_owner(self, *, delete=False):
+        if self.owner is not None:
+            self.owner.close(delete=delete)
+
+    def record(self, slot, name, fingerprint, kind='revision'):
+        """Immutable intent, durable BEFORE the unique revision can move."""
+        self._name(slot)
+        self.parent._name(name)
+        record = dict(version=1, root=list(self.parent.identity), stage=list(self.identity),
+                      slot=slot, name=name, revision=fingerprint, kind=kind)
+        self.create('record-' + uuid.uuid4().hex + '.json', json.dumps(record).encode())
+
+    def forget_finished(self):
+        for name in self.names():
+            if name.startswith('record-') and name.endswith('.json'):
+                data, info = self.read(name)
+                try:
+                    record = _stage_record(self, data)
+                    self.stat(record['slot'])
+                except FileNotFoundError:
+                    self.unlink(name, _identity(info))
+                except (ValueError, KeyError, TypeError):
+                    pass           # torn intent never authorizes cleanup
+
+
+class _PosixStage(_StageRecords, _Root):
     """Private operation directory; only explicitly owned work is cleaned.
 
     Unknown or recovered entries are never swept. A failed restoration stays
     here, with its path in the notice, rather than risking another file.
     """
     def __init__(self, root):
-        self.parent = root
+        # ASSUMES: a marker/reservation can outlive its creating root.
+        # Keep the admitted directory pinned through final empty cleanup.
+        self.parent = root.duplicate()
+        root = self.parent
         self.name = '.annotshot-stage-' + uuid.uuid4().hex
         self.folder = root.folder / self.name
         self.fd = None
-        os.mkdir(self.name, 0o700, dir_fd=root.fd)
-        self.fd = os.open(self.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
-                          dir_fd=root.fd)
-        self.identity = _identity(os.fstat(self.fd))
+        try:
+            os.mkdir(self.name, 0o700, dir_fd=root.fd)
+            self.fd = os.open(self.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW,
+                              dir_fd=root.fd)
+            self.identity = _identity(os.fstat(self.fd))
+            self.owner = _StageOwner(root, self)
+        except BaseException:
+            self.close()
+            self.parent.close()
+            raise
 
     def __exit__(self, *_):
+        try:
+            self.forget_finished()
+        except OSError:
+            pass
         self.close()
+        removed = False
         try:
             if _identity(self.parent.stat(self.name)) == self.identity:
                 os.rmdir(self.name, dir_fd=self.parent.fd)  # empty only
+                removed = True
         except OSError:
             pass
+        self.close_owner(delete=removed)
+        self.parent.close()
 
 
 class _WindowsReadStream(io.RawIOBase):
@@ -744,7 +844,15 @@ class _WindowsNative:
             access |= 0x40000000
         if create:
             access |= 0x100     # FILE_WRITE_ATTRIBUTES, on our new entry only
-        options = 0x200000 | 0x20 | (1 if directory else 0x40)
+        # Inspection must classify a directory called e.g. photo.png before
+        # discovery can skip it. FILE_NON_DIRECTORY_FILE rejects that open.
+        # Keep reparse points unopened at their destination and require an
+        # ordinary file for every content or mutation handle.
+        options = 0x200000 | 0x20
+        if directory:
+            options |= 1
+        elif not metadata:
+            options |= 0x40
         # Directory handles disallow renaming/removal of the admitted path.
         # File handles deny competing writes AND deletes, not just root swaps.
         share = 3 if directory else (7 if metadata else 1)
@@ -925,6 +1033,34 @@ def _windows_native():
 
 _WINDOWS_LEASES = {}
 _WINDOWS_LEASE_LOCK = threading.RLock()
+_WINDOWS_OPENING = set()
+_LEASE_OPERATION = threading.local()
+
+
+@contextmanager
+def _lease_budget():
+    """Nested store calls share one sharing-conflict retry allowance.
+
+    Only the first busy acquisition may retry, for at most 250 ms total.
+    Thread-local state keeps independent workers from spending each other's
+    budget. Native open time itself is controlled by the filesystem.
+    """
+    outer = not hasattr(_LEASE_OPERATION, 'budget')
+    if outer:
+        _LEASE_OPERATION.budget = SimpleNamespace(used=False)
+    try:
+        yield _LEASE_OPERATION.budget
+    finally:
+        if outer:
+            del _LEASE_OPERATION.budget
+
+
+def _lease_operation(function):
+    @wraps(function)
+    def bounded(*args, **kwargs):
+        with _lease_budget():
+            return function(*args, **kwargs)
+    return bounded
 
 
 class _WindowsHandle:
@@ -949,6 +1085,7 @@ def _close_handle(fd):
     if not isinstance(fd, _WindowsHandle):
         os.close(fd)
         return
+    callbacks = []
     with _WINDOWS_LEASE_LOCK:
         if not fd.closed:
             fd.references -= 1
@@ -959,8 +1096,11 @@ def _close_handle(fd):
             for key, value in list(_WINDOWS_LEASES.items()):
                 if value is fd:
                     del _WINDOWS_LEASES[key]
-            for callback in fd.after_close:
-                callback()
+            callbacks, fd.after_close = fd.after_close, []
+    # Stage cleanup can reopen directories and records. Never carry the
+    # shared bookkeeping lock into those native calls, even indirectly.
+    for callback in callbacks:
+        callback()
 
 
 class _WindowsRoot(_Root):
@@ -1051,9 +1191,14 @@ class _WindowsRoot(_Root):
     def names(self):
         self._directory(_fd_info(self.fd))
         names = self.api.names(self.fd.raw)
+        ordinary = []
         for name in names:
-            self._name(name)
-        return names
+            try:
+                self._name(name)
+            except OSError:
+                continue          # foreign spellings grant no access authority
+            ordinary.append(name)
+        return ordinary
 
     def _key(self, name):
         self._name(name)
@@ -1061,8 +1206,15 @@ class _WindowsRoot(_Root):
 
     @contextmanager
     def _lease(self, name, *, metadata=False, create=False, write=False):
+        with _lease_budget() as budget:
+            with self._acquire_lease(name, budget, metadata=metadata,
+                                     create=create, write=write) as handle:
+                yield handle
+
+    @contextmanager
+    def _acquire_lease(self, name, budget, *, metadata, create, write):
         key = self._key(name)
-        deadline = time.monotonic() + 0.25
+        deadline = None
         while True:
             try:
                 with _WINDOWS_LEASE_LOCK:
@@ -1076,17 +1228,35 @@ class _WindowsRoot(_Root):
                             error.winerror = 32
                             raise error
                         handle.references += 1
-                    else:
+                    elif not metadata and key in _WINDOWS_OPENING:
+                        error = PermissionError('Recent capture is busy; work remains protected')
+                        error.winerror = 32
+                        raise error
+                    elif not metadata:
+                        # Reserve this key, not the global lock, across open.
+                        _WINDOWS_OPENING.add(key)
+                if handle is None:
+                    try:
                         handle = _WindowsHandle(self.api, self.api.open(self.fd.raw, name,
                             metadata=metadata, mutable=not metadata, create=create,
                             write=write, hidden=create))
                         if not metadata:
-                            _WINDOWS_LEASES[key] = handle
+                            with _WINDOWS_LEASE_LOCK:
+                                _WINDOWS_LEASES[key] = handle
+                    finally:
+                        if not metadata:
+                            with _WINDOWS_LEASE_LOCK:
+                                _WINDOWS_OPENING.discard(key)
                 break
             except OSError as error:
-                remaining = deadline - time.monotonic()
                 if (metadata or create or write or getattr(error, 'winerror', None) != 32
-                        or remaining <= 0):
+                        or (deadline is None and budget.used)):
+                    raise
+                if deadline is None:
+                    budget.used = True
+                    deadline = time.monotonic() + 0.25
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     raise
                 # ASSUMES: thumbnail/AV read handles can briefly deny DELETE
                 # sharing. Retry only that refusal, outside the lease lock.
@@ -1130,8 +1300,15 @@ class _WindowsRoot(_Root):
     def temporary(self, name, data, mode=0o600):
         with self._lease(name, create=True, write=True) as handle:
             with handle.io_lock:
-                self.api.write(handle.raw, data)
-                self.api.seal(handle.raw, mode)
+                try:
+                    self.api.write(handle.raw, data)
+                    self.api.seal(handle.raw, mode)
+                except BaseException:
+                    try:
+                        self.api.delete(handle.raw)
+                    except OSError as error:
+                        warnings.warn(f'Failed write retained in {self.folder}: {error}', RuntimeWarning)
+                    raise
                 yield handle
 
     def create(self, name, data=b''):
@@ -1219,11 +1396,15 @@ class _WindowsRoot(_Root):
             # it on our temp before publication so the person's PNG/editable
             # is visible from its first instant. Failed temps stay in a hidden
             # operation directory; no existing picture's attributes are set.
-            self.api.set_hidden(handle.raw, False)
+            public = (isinstance(source, _WindowsStage)
+                      and Path(name).suffix.lower() in ('.png', EDITABLE))
+            if public:
+                self.api.set_hidden(handle.raw, False)
             try:
                 self.api.link(handle.raw, self.fd.raw, name)
             except OSError:
-                self.api.set_hidden(handle.raw, True)
+                if public:
+                    self.api.set_hidden(handle.raw, True)
                 raise
             with _WINDOWS_LEASE_LOCK:
                 _WINDOWS_LEASES[self._key(name)] = handle
@@ -1240,7 +1421,16 @@ class _WindowsRoot(_Root):
                 _WINDOWS_LEASES[destination._key(target)] = handle
 
 
-class _WindowsStage(_WindowsRoot):
+class _WindowsStage(_StageRecords, _WindowsRoot):
+    def names(self):
+        # Discovery may ignore foreign public names. Recovery must account
+        # for every private-stage byte before it grants cleanup authority.
+        self._directory(_fd_info(self.fd))
+        names = self.api.names(self.fd.raw)
+        for name in names:
+            self._name(name)
+        return names
+
     def __init__(self, root):
         self.parent, self.api = root, root.api
         self.name = '.annotshot-stage-' + uuid.uuid4().hex
@@ -1253,8 +1443,12 @@ class _WindowsStage(_WindowsRoot):
             self._directory(_fd_info(self.fd))
             self.identity = _identity(_fd_info(self.fd))
             self.parent_handle = _dup_handle(root.fd)
+            self.owner = _StageOwner(root, self)
         except BaseException:
             self.close()
+            if self.parent_handle is not None:
+                _close_handle(self.parent_handle)
+                self.parent_handle = None
             raise
 
     def __exit__(self, *_):
@@ -1263,6 +1457,10 @@ class _WindowsStage(_WindowsRoot):
         # those closes; remove only the same, now-empty directory, by handle.
         def finish():
             if self.fd is not None and all(h.closed for h in self.pending):
+                try:
+                    self.forget_finished()
+                except OSError:
+                    pass
                 try:
                     empty = not self.api.names(self.fd.raw)
                 except OSError:
@@ -1273,6 +1471,7 @@ class _WindowsStage(_WindowsRoot):
                     self.close()
                     _close_handle(self.parent_handle)
                     self.parent_handle = None
+                    self.close_owner()
                     return
                 # Drop the non-delete admission handle before opening our
                 # empty directory for deletion. Reopen relative to the held
@@ -1280,6 +1479,7 @@ class _WindowsStage(_WindowsRoot):
                 # Deletion itself still uses that verified exclusive handle.
                 self.close()
                 cleanup = None
+                removed = False
                 try:
                     cleanup = _WindowsHandle(self.api, self.api.open(
                         self.parent_handle.raw, self.name, directory=True, mutable=True))
@@ -1287,6 +1487,7 @@ class _WindowsStage(_WindowsRoot):
                     self._directory(info)
                     if _identity(info) == self.identity:
                         self.api.delete(cleanup.raw)
+                        removed = True
                 except OSError:
                     pass           # retained recovery work is never swept
                 finally:
@@ -1294,10 +1495,99 @@ class _WindowsStage(_WindowsRoot):
                         _close_handle(cleanup)
                     _close_handle(self.parent_handle)
                     self.parent_handle = None
+                    self.close_owner(delete=removed)
         for handle in self.pending:
             if not handle.closed:
                 handle.after_close.append(finish)
         finish()
+
+
+class _StageOwner:
+    """A kernel lease, never a PID/age test. Held from creation to cleanup.
+
+    ASSUMES: local disks implement flock (POSIX) or NT sharing (Windows).
+    An unsupported/denied lease grants no recovery authority. The external
+    header survives a busy empty-directory cleanup so it can be retried.
+    """
+    def __init__(self, root, stage=None, *, name=None):
+        self.root, self.fd, self.parent_fd = root, None, None
+        self.name = name or '.annotshot-owner-' + stage.name.removeprefix('.annotshot-stage-')
+        root._name(self.name)
+        self.windows = isinstance(root, _WindowsRoot)
+        published_name = self.name
+        if stage is not None and not self.windows:
+            # ASSUMES: recovery can list this directory concurrently. Its
+            # owner namespace contains only fully written, already locked leases.
+            self.name = '.annotshot-preparing-' + uuid.uuid4().hex
+        try:
+            if self.windows:
+                self.fd = _WindowsHandle(root.api, root.api.open(root.fd.raw, self.name,
+                    create=stage is not None, mutable=True, write=True, hidden=stage is not None))
+                info = _fd_info(self.fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_file_attributes & 0x400:
+                    raise OSError('Recovery owner is not an ordinary file')
+            else:
+                import fcntl
+                self.parent_fd = os.dup(root.fd)
+                self.fd = os.open(self.name, os.O_RDWR | os.O_NOFOLLOW |
+                    (os.O_CREAT | os.O_EXCL if stage is not None else 0), 0o600, dir_fd=root.fd)
+                info = os.fstat(self.fd)
+                self.identity = _identity(info)
+                if not stat.S_ISREG(info.st_mode):
+                    raise OSError('Recovery owner is not an ordinary file')
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.identity = _identity(info)
+            if stage is not None:
+                self.header = dict(version=1, root=list(root.identity),
+                                   stage=list(stage.identity), name=stage.name)
+                data = json.dumps(self.header).encode()
+                if self.windows:
+                    root.api.write(self.fd.raw, data)
+                else:
+                    with os.fdopen(os.dup(self.fd), 'wb') as out:
+                        out.write(data)
+                        out.flush()
+                        os.fsync(out.fileno())
+                    _rename_noreplace(root, self.name, root, published_name)
+                    self.name = published_name
+            else:
+                if self.windows:
+                    data = root.api.read(self.fd.raw)
+                else:
+                    with os.fdopen(os.dup(self.fd), 'rb') as src:
+                        data = src.read(4097)
+                self.header = json.loads(data)
+                if (set(self.header) != {'version', 'root', 'stage', 'name'}
+                        or self.header['version'] != 1 or self.header['root'] != list(root.identity)
+                        or self.header['name'] != '.annotshot-stage-' + self.name.removeprefix('.annotshot-owner-')
+                        or not _valid_identity(self.header['stage'])):
+                    raise ValueError('Invalid recovery owner')
+                if _identity(root.stat(self.name)) != self.identity:
+                    raise OSError('Recovery owner changed')
+        except BaseException:
+            self.close(delete=stage is not None and not self.windows)
+            raise
+
+    def close(self, *, delete=False):
+        if self.fd is not None:
+            try:
+                if delete:
+                    if self.windows:
+                        self.root.api.delete(self.fd.raw)
+                    elif _identity(os.stat(self.name, dir_fd=self.parent_fd, follow_symlinks=False)) == self.identity:
+                        os.unlink(self.name, dir_fd=self.parent_fd)
+            except OSError:
+                pass
+            finally:
+                _close_handle(self.fd)
+                self.fd = None
+        if self.parent_fd is not None:
+            os.close(self.parent_fd)
+            self.parent_fd = None
+
+
+def _valid_identity(value):
+    return isinstance(value, list) and len(value) == 2 and all(type(n) is int for n in value)
 
 
 def _Stage(root):
@@ -1384,14 +1674,238 @@ def _claim_name(path):
 class _Claim:
     name: str
     identity: tuple
+    stage: object = None
 
     def release(self, root):
-        root.unlink(self.name, self.identity)
+        try:
+            root.unlink(self.name, self.identity)
+            if self.stage is not None:
+                self.stage.unlink(self.name, self.identity)
+        finally:
+            self.close()
+
+    def close(self):
+        if self.stage is not None:
+            self.stage.__exit__(None, None, None)
+            self.stage = None
+
+    def __del__(self):
+        self.close()
+
+
+def _owned_marker(root, name):
+    stage = _Stage(root)
+    try:
+        identity = stage.create(name)
+        data, info = stage.read(name)
+        stage.record(name, name, _fingerprint(name, data, info), 'marker')
+        root.publish(name, name, stage)
+        return _Claim(name, identity, stage)
+    except BaseException:
+        # Unpublished empty markers are disposable, not user revisions.
+        try:
+            stage.unlink(name, identity)
+        except (OSError, UnboundLocalError):
+            pass
+        stage.__exit__(None, None, None)
+        raise
 
 
 def _claim(root, path):
     name = _claim_name(path)
-    return _Claim(name, root.create(name))
+    return _owned_marker(root, name)
+
+
+def _stage_record(stage, data):
+    record = json.loads(data)
+    if (not isinstance(record, dict) or set(record) != {
+            'version', 'root', 'stage', 'slot', 'name', 'revision', 'kind'}
+            or record['version'] != 1 or record['root'] != list(stage.parent.identity)
+            or record['stage'] != list(stage.identity)
+            or record['kind'] not in ('revision', 'capture', 'disposable', 'marker')):
+        raise ValueError('Invalid recovery record')
+    stage._name(record['slot'])
+    stage.parent._name(record['name'])
+    rev = record['revision']
+    if (not isinstance(rev, dict) or set(rev) != {
+            'name', 'device', 'inode', 'size', 'mtime_ns', 'ctime_ns', 'sha256'}
+            or rev['name'] != record['name']
+            or any(type(rev[k]) is not int for k in ('device', 'inode', 'size', 'mtime_ns', 'ctime_ns'))
+            or not isinstance(rev['sha256'], str) or not re.fullmatch('[0-9a-f]{64}', rev['sha256'])):
+        raise ValueError('Invalid recovery revision')
+    return record
+
+
+def _reopen_stage(root, owner):
+    """Reopen exactly the directory named by the locked ownership header."""
+    cls = _WindowsStage if isinstance(root, _WindowsRoot) else _PosixStage
+    stage = object.__new__(cls)
+    stage.parent, stage.owner = root, owner
+    stage.name = owner.header['name']
+    stage.folder = root.folder / stage.name
+    stage.fd = None
+    if isinstance(root, _WindowsRoot):
+        stage.api, stage.chain, stage.pending, stage.parent_handle = root.api, [], [], None
+        try:
+            stage.fd = _WindowsHandle(root.api, root.api.open(root.fd.raw, stage.name, directory=True))
+            stage.chain = [stage.fd]
+            info = _fd_info(stage.fd)
+            stage._directory(info)
+            stage.identity = _identity(info)
+            stage.parent_handle = _dup_handle(root.fd)
+        except BaseException:
+            stage.close()
+            raise
+    else:
+        stage.parent = root.duplicate()
+        try:
+            stage.fd = os.open(stage.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=stage.parent.fd)
+            stage.identity = _identity(os.fstat(stage.fd))
+        except BaseException:
+            stage.parent.close()
+            raise
+    if (list(stage.identity) != owner.header['stage']
+            or _identity(root.stat(stage.name)) != stage.identity):
+        stage.close()
+        if not isinstance(root, _WindowsRoot):
+            stage.parent.close()
+        if isinstance(root, _WindowsRoot) and stage.parent_handle is not None:
+            _close_handle(stage.parent_handle)
+        raise OSError('Recovery stage was exchanged; retained it')
+    return stage
+
+
+def _recovery_name(name):
+    return Path(name).stem + '-recovered-' + uuid.uuid4().hex + Path(name).suffix
+
+
+def _recover_record(stage, record):
+    root, slot, name = stage.parent, record['slot'], record['name']
+    try:
+        data, info = stage.read(slot)
+    except FileNotFoundError:
+        return                     # move/cleanup already finished, even after another crash
+    if not _moved_matches(name, data, info, record['revision']):
+        raise OSError(f'Recovery revision changed; retained file: {stage.folder / slot}')
+    identity = _identity(info)
+    if record['kind'] == 'marker':
+        # Reclaim only the exact empty marker published by this dead owner.
+        try:
+            current, current_info = root.read(name)
+            if (_identity(current_info) == identity and not current
+                    and _moved_matches(name, current, current_info, record['revision'])):
+                root.unlink(name, identity)
+        except FileNotFoundError:
+            pass
+        stage.unlink(slot, identity)
+        return
+    if record['kind'] == 'disposable':
+        stage.unlink(slot, identity)
+        return
+    names = root.names()
+    # A completed fallback can leave both hard links. Bytes alone, a symlink,
+    # or a stale receipt never proves that the root owns this exact revision.
+    same = []
+    for entry in names:
+        if Path(entry).suffix.lower() not in ('.png', EDITABLE):
+            continue
+        try:
+            other = root.stat(entry)
+            if stat.S_ISREG(other.st_mode) and _identity(other) == identity:
+                pixels, other = root.read(entry)
+                if _moved_matches(name, pixels, other, record['revision']):
+                    same.append(entry)
+        except FileNotFoundError:
+            continue
+    ambiguous = any(n.casefold() == name.casefold() and n != name for n in names)
+    if name in same or (name in names or ambiguous) and same:
+        stage.unlink(slot, identity)
+        return
+    target = _recovery_name(name) if ambiguous else name
+    _restore(stage, slot, root, target)
+
+
+def _recover(root, *, strict=False, names=None):
+    """Recover dead operations before discovery/expiry, also in running peers.
+
+    ASSUMES: a complete record plus an acquired kernel lease is authority.
+    Torn records, unowned legacy bytes and inaccessible directories are kept;
+    they withhold expiry authority, rather than guessing a capture name.
+    """
+    notices, owned = [], set()
+    names = root.names() if names is None else names
+    for name in names:
+        if not re.fullmatch(r'\.annotshot-owner-[0-9a-f]{32}', name):
+            continue
+        owner = None
+        try:
+            owner = _StageOwner(root, name=name)
+        except OSError as error:
+            if isinstance(error, BlockingIOError) or getattr(error, 'winerror', None) in (32, 33):
+                owned.add('.annotshot-stage-' + name.removeprefix('.annotshot-owner-'))
+                continue           # active peer, never borrow its lease
+            notices.append(str(root.folder / ('.annotshot-stage-' + name.removeprefix('.annotshot-owner-'))))
+            continue
+        except (ValueError, TypeError, KeyError) as error:
+            notices.append(str(root.folder / ('.annotshot-stage-' + name.removeprefix('.annotshot-owner-'))))
+            continue
+        stage = None
+        try:
+            owned.add(owner.header['name'])
+            try:
+                stage = _reopen_stage(root, owner)
+            except FileNotFoundError:
+                owner.close(delete=True)
+                continue
+            records = []
+            for entry in stage.names():
+                if entry.startswith('record-') and entry.endswith('.json'):
+                    data, info = stage.read(entry)
+                    records.append((entry, _identity(info), _stage_record(stage, data)))
+            # Validate the WHOLE journal before its first mutation. A torn
+            # record grants no partial deletion/restore authority.
+            slots = [r['slot'] for _, _, r in records]
+            if len(slots) != len(set(slots)):
+                raise ValueError('Ambiguous recovery slots')
+            unknown = set(stage.names()) - set(slots) - {n for n, _, _ in records}
+            if unknown:
+                raise ValueError('Unmapped retained work: ' + ', '.join(sorted(unknown)))
+            for entry, identity, record in records:
+                _recover_record(stage, record)
+                stage.unlink(entry, identity)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            notices.append(str(root.folder / owner.header['name']))
+        finally:
+            if stage is not None:
+                stage.__exit__(None, None, None)
+            if owner is not None:
+                owner.close()
+    # Legacy stages have no lease/mapping. Never treat their name as proof.
+    for name in names:
+        if name.startswith('.annotshot-stage-') and name not in owned:
+            child = None
+            try:
+                if isinstance(root, _WindowsRoot):
+                    child = _WindowsHandle(root.api, root.api.open(root.fd.raw, name, directory=True))
+                    root._directory(_fd_info(child))
+                    contents = root.api.names(child.raw)
+                else:
+                    child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root.fd)
+                    contents = os.listdir(child)
+                if contents:
+                    notices.append(str(root.folder / name))
+            except OSError as error:
+                notices.append(str(root.folder / name))
+            finally:
+                if child is not None:
+                    _close_handle(child)
+    if notices:
+        message = ('Automatic removal paused. Recent may keep more pictures than your limit. '
+                   'Annotshot retained recovery work in ' + ', '.join(sorted(set(notices))))
+        if strict:
+            raise OSError(message)
+        warnings.warn(message, RuntimeWarning)
+        return message
 
 
 @dataclass(frozen=True)
@@ -1406,6 +1920,40 @@ class _LibrarySnapshot:
     folder: Path
     directory: tuple | None
     captures: tuple[_CaptureFiles, ...]
+
+
+@dataclass(frozen=True)
+class _PreviewRevision:
+    key: tuple | None
+
+
+class _RemovalResult(list):
+    """Absent stems for scene release, with separate user-facing counts."""
+
+    def __init__(self):
+        super().__init__()
+        self.removed_count = 0
+        self.absent_count = 0
+        self.unconfirmed_absent_count = 0
+        self.remaining_count = None
+        self.retained_notice = None
+
+    def message(self):
+        text = f'Removed {_captures(self.removed_count)} from Recent captures.'
+        if self.absent_count:
+            text += f' {_captures(self.absent_count)} ' + (
+                'was' if self.absent_count == 1 else 'were') + ' already gone.'
+        if self.unconfirmed_absent_count:
+            text += f' {_captures(self.unconfirmed_absent_count)} ' + (
+                'is' if self.unconfirmed_absent_count == 1 else 'are') + ' no longer present.'
+        if self.remaining_count is None:
+            text += ' Remaining captures could not be counted.'
+        elif self.remaining_count:
+            text += f' {_captures(self.remaining_count)} ' + (
+                'remains.' if self.remaining_count == 1 else 'remain.')
+        if self.retained_notice:
+            text += ' ' + self.retained_notice
+        return text
 
 
 def _find_text(text):
@@ -1457,6 +2005,7 @@ class RecentStore:
     def folder(self) -> Path:
         return Path(self._folder())
 
+    @_lease_operation
     def files(self) -> list[Path]:
         """The kept captures, newest first, one path each: the PNG, or the
         `.annotshot` alone when its PNG is gone (the editable carries the
@@ -1473,20 +2022,82 @@ class RecentStore:
                       key=lambda p: (taken_at(p).toMSecsSinceEpoch(), p.stem),
                       reverse=True)
 
+    @_lease_operation
     def _inventory(self) -> dict[str, list[Path]]:
         """Actual names, including links: errors propagate to expiry."""
         groups: dict[str, list[Path]] = {}
         with ExitStack() as stack:
-            root = stack.enter_context(_Root(self.folder)) if _HOST_WINDOWS else None
-            entries = ([root.folder / name for name in root.names()
-                        if Path(name).suffix.lower() in ('.png', EDITABLE)]
-                       if root else self.source_entries())
+            if _HOST_WINDOWS:
+                with _IO_LOCK:
+                    try:
+                        root = stack.enter_context(_Root(self.folder))
+                        names = root.names()
+                        before = _version(_fd_info(root.fd))
+                        _recover(root, names=names)
+                        # Recovery can place work or remove finished stages.
+                        # Read the held directory's revision, not its path;
+                        # an unchanged root can reuse the discovery listing.
+                        if _version(_fd_info(root.fd)) != before:
+                            names = root.names()
+                    except FileNotFoundError:
+                        if os.path.lexists(self.folder):
+                            raise
+                        return groups
+                entries = [root.folder / name for name in names
+                           if Path(name).suffix.lower() in ('.png', EDITABLE)]
+            else:
+                root = None
+                self.recover()
+                entries = self.source_entries()
             for path in sorted(entries):
-                mode = root.stat(path.name).st_mode if root else path.lstat().st_mode
+                info = root.stat(path.name) if root else path.lstat()
+                mode = info.st_mode
+                if stat.S_ISDIR(mode) and not getattr(info, 'st_file_attributes', 0) & 0x400:
+                    continue       # a stray folder is not a capture
                 if not (stat.S_ISREG(mode) or stat.S_ISLNK(mode)):
                     raise OSError(f"uncertain Recent entry: {path.name}")
+                if root and self._orphan_placeholder(root, path, info, names):
+                    continue
                 groups.setdefault(path.stem.casefold(), []).append(path)
         return groups
+
+    @staticmethod
+    def _orphan_placeholder(root, path, info, names):
+        """Ignore only an idle, pinned empty Windows editable, never erase it.
+
+        A live claim/reservation/pending edit or another companion makes the
+        stem uncertain. Reparse points and unreadable/busy entries retain
+        their normal safeguards and stay in the inventory.
+        """
+        if (not isinstance(root, _WindowsRoot) or path.suffix.lower() != EDITABLE
+                or info.st_size or not stat.S_ISREG(info.st_mode)
+                or info.st_file_attributes & 0x400):
+            return False
+        stem = path.stem.casefold()
+        if any((Path(n).stem.casefold() == stem and n != path.name
+                and Path(n).suffix.lower() in ('.png', EDITABLE))
+               or n.casefold() in (_claim_name(path).casefold(),
+                                   ('.' + png_for(path).name + '.reserve').casefold())
+               or ('.pending-' in n and n.split('.pending-', 1)[0].casefold() == stem)
+               for n in names):
+            return False
+        try:
+            with root._lease(path.name) as handle:
+                pinned = _fd_info(handle)
+                # The exclusive sharing pin proves emptiness without reading
+                # a file that might have grown since the metadata scan.
+                return (_version(pinned) == _version(info) and pinned.st_size == 0
+                        and stat.S_ISREG(pinned.st_mode)
+                        and not pinned.st_file_attributes & 0x400)
+        except OSError:
+            return False
+
+    @staticmethod
+    def _occupied_stem(root, path):
+        # Even ignored folders/placeholders reserve their spelling. Discovery
+        # is not permission to publish over a companion or foreign entry.
+        return any(Path(n).stem.casefold() == path.stem.casefold()
+                   and Path(n).suffix.lower() in ('.png', EDITABLE) for n in root.names())
 
     def companions(self, path) -> tuple[Path, Path]:
         """Use actual names on case-sensitive volumes too."""
@@ -1500,6 +2111,7 @@ class RecentStore:
         an unreadable directory as empty. Missing Recent has no sources yet.
         """
         folder = self.folder
+        self.recover()
         try:
             if _HOST_WINDOWS:
                 with _Root(folder) as root:
@@ -1513,6 +2125,7 @@ class RecentStore:
                 raise
             return []
 
+    @_lease_operation
     def library_snapshot(self) -> _LibrarySnapshot:
         """Count on-disk stems, including unreadable captures; never guess empty.
 
@@ -1520,6 +2133,7 @@ class RecentStore:
         platform road. A denied/inconsistent listing grants no Clear authority.
         """
         folder = self.folder
+        self.recover()
         entries = self.source_entries()
         try:
             with _Root(folder) as root:
@@ -1530,8 +2144,12 @@ class RecentStore:
                 groups = {}
                 for path in sorted(entries):
                     info = root.stat(path.name)
+                    if stat.S_ISDIR(info.st_mode) and not getattr(info, 'st_file_attributes', 0) & 0x400:
+                        continue
                     if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
                         raise OSError('Recent membership is uncertain')
+                    if self._orphan_placeholder(root, path, info, names):
+                        continue
                     groups.setdefault(path.stem.casefold(), []).append((path, _version(info)))
                 captures = []
                 for group in groups.values():
@@ -1566,6 +2184,7 @@ class RecentStore:
                                if i.get('type') in ('text', 'callout'))
         return matched
 
+    @_lease_operation
     def find_annotations(self, query, cancelled):
         snapshot = self.library_snapshot()
         matches, skipped = [], 0
@@ -1619,9 +2238,11 @@ class RecentStore:
         except OSError:
             return False
 
+    @_lease_operation
     def reserve(self, when: QDateTime | None = None) -> Path:
         """Reserve a fresh path in a validated ordinary Recent directory."""
         with _IO_LOCK, _Root(self.folder, create=True) as root:
+            _recover(root)
             name = stamp_name(when or QDateTime.currentDateTime())
             path, n = self.folder / name, 1
             while True:
@@ -1635,12 +2256,14 @@ class RecentStore:
     def _reserve_path(self, path, root):
         if not self.owns(path) or Path(path).suffix != '.png':
             raise OSError("capture destination is outside Recent")
-        if path.stem.casefold() in self._inventory() or str(path) in _RESERVED:
+        if self._occupied_stem(root, path) or str(path) in _RESERVED:
             raise FileExistsError(str(path))
         marker = '.' + path.name + '.reserve'
-        identity = root.create(marker)
+        owner = _owned_marker(root, marker)
+        identity = owner.identity
         _RESERVED.add(str(path))
         _RESERVATIONS[str(path)] = (self, marker, identity, root.identity)
+        _RESERVATION_OWNERS[str(path)] = owner
 
     def release(self, path):
         with _IO_LOCK:
@@ -1648,16 +2271,43 @@ class RecentStore:
             if record is None or record[0] is not self:
                 return
             _, marker, identity, directory = _RESERVATIONS.pop(str(path))[:4]
+            if len(record) > 4 and record[4].filing_done is not None:
+                record[4].filing_done.set()
             _RESERVED.discard(str(path))
             try:
                 with _Root(self.folder, directory) as root:
-                    root.unlink(marker, identity)
+                    owner = _RESERVATION_OWNERS.pop(str(path), None)
+                    if owner is not None:
+                        owner.release(root)
+                    else:
+                        root.unlink(marker, identity)
             except OSError:
                 pass  # Never clean through an exchanged root.
+            finally:
+                owner = _RESERVATION_OWNERS.pop(str(path), None)
+                if owner is not None:
+                    owner.close()
 
+    @_lease_operation
+    def recover(self, *, strict=False):
+        with _IO_LOCK:
+            try:
+                with _Root(self.folder) as root:
+                    return _recover(root, strict=strict)
+            except FileNotFoundError:
+                if os.path.lexists(self.folder):
+                    raise
+
+    @_lease_operation
     def file(self, image: QImage, when: QDateTime | None = None,
-             path: Path | None = None, *, keep: int | None = None) -> Path:
-        """Publish PNG then its exact receipt; only complete filing rotates."""
+             path: Path | None = None, *, keep: int | None = None,
+             expiry_notice: Callable[[str], None] | None = None) -> Path:
+        """Publish PNG then its exact receipt; only complete filing rotates.
+
+        Return the filed path even if older expiry fails or is withheld.
+        Report each through expiry_notice, or a RuntimeWarning without one.
+        Publication/receipt failures still raise and never rotate.
+        """
         count = self.keep if keep is None else keep
         if type(count) is not int or not 1 <= count <= 100:
             raise OSError("Recent keeping is paused or off")
@@ -1672,14 +2322,14 @@ class RecentStore:
                     raise OSError("capture belongs to another reservation")
                 if record[3] != root.identity:
                     raise OSError("Recent folder changed since reservation")
-                # Validate records even on a write with nothing to expire.
-                self._expiry_order()
                 from .scene import png_bytes
                 pixels = png_bytes(image)
                 with _Stage(root) as stage:
                     try:
                         with stage.temporary('capture.tmp', pixels) as fd:
-                            if path.stem.casefold() in self._inventory():
+                            stage.record('capture.tmp', path.name,
+                                _fingerprint(path.name, pixels, _fd_info(fd)), 'capture')
+                            if self._occupied_stem(root, path):
                                 raise OSError(f"capture destination is occupied: {path.name}")
                             root.check()
                             root.publish('capture.tmp', path.name, stage)
@@ -1700,8 +2350,19 @@ class RecentStore:
                     except OSError as error:
                         raise OSError(f'incomplete filing: {error}; retained work, if any: {stage.folder}') from error
                 root.check()
-                self.prune(keep=count, arrival=path, strict=True,
-                           directory_identity=root.identity)
+                notices = []
+                try:
+                    self.prune(keep=count, arrival=path, strict=True,
+                               directory_identity=root.identity,
+                               retained_notice=notices.append)
+                except OSError as error:
+                    notices.append(f'Capture kept in Recent captures; older captures could not be removed: {error}')
+                if notices:
+                    notice = ' '.join(notices)
+                    if expiry_notice is not None:
+                        expiry_notice(notice)
+                    else:
+                        warnings.warn(notice, RuntimeWarning)
             return path
         finally:
             self.release(path)
@@ -1716,15 +2377,15 @@ class RecentStore:
             receipt = json.loads(data)
         except (ValueError, UnicodeError) as error:
             raise OSError("unreadable Recent filing record") from error
-        try:
-            pixels, info = root.read(path.name)
-        except PermissionError:
-            return False           # a busy picture grants no expiry authority
+        pixels, info = root.read(path.name)
         return receipt == _fingerprint(path.name, pixels, info)
 
-    def _expiry_order(self):
+    def _expiry_order(self, *, retained_notice=None):
         """Usual discovery order, restricted to stems with proof on disk."""
         with _Root(self.folder) as root:
+            retained = _recover(root)
+            if retained and retained_notice is not None:
+                retained_notice(retained)
             groups = self._inventory()
             # A damaged record anywhere makes the inventory uncertain, even
             # if its PNG has gone. Never silently turn a bad record into proof.
@@ -1739,6 +2400,8 @@ class RecentStore:
                             raise ValueError('bad fields')
                     except (ValueError, UnicodeError) as error:
                         raise OSError("unreadable Recent filing record") from error
+            if retained:
+                return []          # filing is allowed; uncertain work grants no expiry
             ordered = []
             for entries in groups.values():
                 if _HOST_WINDOWS:
@@ -1767,8 +2430,9 @@ class RecentStore:
         return not any(n.split('.pending-', 1)[0].casefold() == old.stem.casefold()
                        for n in names if '.pending-' in n)
 
+    @_lease_operation
     def prune(self, *, keep: int | None = None, arrival: Path | None = None,
-              strict=False, directory_identity=None) -> list[Path]:
+              strict=False, directory_identity=None, retained_notice=None) -> list[Path]:
         count = self.keep if keep is None else keep
         if type(count) is not int or not 1 <= count <= 100:
             return []
@@ -1776,7 +2440,7 @@ class RecentStore:
         notices = []
         try:
             with _IO_LOCK, _Root(self.folder, directory_identity) as root:
-                ordered = self._expiry_order()
+                ordered = self._expiry_order(retained_notice=retained_notice)
                 if arrival is not None:
                     # Only this filing promotes the actual arrival, never its
                     # clock or suffix. Discovery itself is left unchanged.
@@ -1795,6 +2459,7 @@ class RecentStore:
                                     if receipt != _fingerprint(old.name, data, info):
                                         continue
                                     with _Stage(root) as stage:
+                                        stage.record('expired', old.name, receipt)
                                         _rename_noreplace(root, old.name, stage, 'expired')
                                         try:
                                             moved, moved_info = stage.read('expired')
@@ -1831,7 +2496,8 @@ class RecentStore:
             raise OSError('; '.join(notices))
         return gone
 
-    def delete(self, path: Path, *, snapshot=None, capture=None) -> None:
+    @_lease_operation
+    def delete(self, path: Path, *, snapshot=None, capture=None) -> bool:
         """Explicit deletion, including this entry's private receipt."""
         writer().waitForDone()
         if not self.owns(path):
@@ -1840,19 +2506,30 @@ class RecentStore:
         capture = capture or next((c for c in snapshot.captures
                                    if c.path.stem.casefold() == Path(path).stem.casefold()), None)
         if capture is None:
-            return
+            return False
         with _IO_LOCK, _Root(snapshot.folder, snapshot.directory) as root:
             if snapshot.folder != self.folder:
                 raise OSError('Recent folder changed since confirmation')
             claim = _claim(root, path)
             try:
-                current = {n for n in root.names() if Path(n).stem.casefold() == capture.path.stem.casefold()
+                names = root.names()
+                current = {n for n in names if Path(n).stem.casefold() == capture.path.stem.casefold()
                            and Path(n).suffix.lower() in ('.png', EDITABLE)}
+                if not current:
+                    return False      # expired during the question, not retained
+                # Admission precedes the autosave debounce. The claim prevents
+                # a new admission through removal; an existing hold protects
+                # words that have not reached either confirmed disk revision.
+                pending = sorted(n for n in names if '.pending-' in n
+                                 and n.split('.pending-', 1)[0].casefold() == capture.path.stem.casefold())
+                if pending:
+                    raise OSError('This capture may have unsaved edits. Check the protection file at '
+                                  + ', '.join(str(root.folder / n) for n in pending))
                 if current != {n for n, _ in capture.entries}:
-                    raise OSError('Capture changed since confirmation; kept it')
+                    raise OSError('Capture changed since confirmation')
                 for name, version in capture.entries:
                     if _version(root.stat(name)) != version or not stat.S_ISREG(version[1]):
-                        raise OSError('Capture changed or is a link; kept it')
+                        raise OSError('Capture changed or is a link')
                 # ASSUMES: another process may exchange a name even after the
                 # check. Move without replacement, verify the actual moved
                 # entry, and restore on mismatch/failure, as expiry already does.
@@ -1862,10 +2539,11 @@ class RecentStore:
                         for index, (name, version) in enumerate(capture.entries):
                             data, info = root.read(name)
                             if _version(info) != version:
-                                raise OSError('Capture changed since confirmation; kept it')
+                                raise OSError('Capture changed since confirmation')
                             expected = _fingerprint(name, data, info)
                             del data
                             target = f'removed-{index}'
+                            stage.record(target, name, expected)
                             _rename_noreplace(root, name, stage, target)
                             staged.append((name, target))
                             data, info = stage.read(target)
@@ -1873,7 +2551,7 @@ class RecentStore:
                                        and _moved_matches(name, data, info, expected))
                             del data
                             if not matches:
-                                raise OSError('Capture changed during removal; kept it')
+                                raise OSError('Capture changed during removal')
                         for name, target in list(staged):
                             stage.unlink(target)
                             staged.remove((name, target))
@@ -1888,15 +2566,20 @@ class RecentStore:
                         pass
             finally:
                 claim.release(root)
+        return True
 
+    @_lease_operation
     def clear(self, snapshot=None) -> list[Path]:
         snapshot = snapshot or self.library_snapshot()
-        gone, failures = [], []
+        gone, failures = _RemovalResult(), []
         for capture in snapshot.captures:
+            removed, failure = False, None
             try:
-                self.delete(capture.path, snapshot=snapshot, capture=capture)
+                removed = self.delete(capture.path, snapshot=snapshot, capture=capture)
             except OSError as error:
-                failures.append(str(error))
+                failure = error
+            if removed:
+                gone.removed_count += 1
             # Only proven absence of the ENTIRE stem can release its scene.
             try:
                 with _Root(snapshot.folder, snapshot.directory) as root:
@@ -1904,10 +2587,37 @@ class RecentStore:
                                    and Path(n).suffix.lower() in ('.png', EDITABLE) for n in root.names())
                 if not survives:
                     gone.append(capture.path)
-            except OSError:
-                pass
+                    if not removed and not failure:
+                        gone.absent_count += 1
+                    elif not removed:
+                        gone.unconfirmed_absent_count += 1
+                        if not isinstance(failure, FileNotFoundError):
+                            failures.append(str(failure))
+                elif failure:
+                    failures.append(str(failure))
+                else:
+                    failures.append('Capture appeared again during removal')
+            except FileNotFoundError:
+                if not os.path.lexists(snapshot.folder):
+                    gone.append(capture.path)
+                    if not removed:
+                        gone.unconfirmed_absent_count += 1
+                else:
+                    failures.append(str(failure) if failure else 'Recent folder changed during removal')
+            except OSError as error:
+                failures.append(str(failure or error))
+        # Removal of confirmed captures and retention of unplaced work are
+        # separate outcomes, including work stranded after confirmation.
+        try:
+            gone.retained_notice = self.recover()
+        except OSError as error:
+            failures.append(str(error))
+        try:
+            gone.remaining_count = len(self.library_snapshot().captures)
+        except OSError as error:
+            failures.append(str(error))
         if failures:
-            error = OSError('Could not remove all Recent captures: ' + '; '.join(failures))
+            error = OSError('Could not remove all confirmed captures: ' + '; '.join(failures))
             error.removed = gone
             raise error
         return gone
@@ -1915,12 +2625,17 @@ class RecentStore:
 
 _RESERVED: set[str] = set()
 _RESERVATIONS: dict[str, tuple] = {}
+_RESERVATION_OWNERS: dict[str, _Claim] = {}
 _IO_LOCK = threading.RLock()
 _WRITER: QThreadPool | None = None
 
 
 class RecentConflict(OSError):
     """The editor's loaded revision no longer owns in-place publication."""
+
+
+class _FilingPending(OSError):
+    """The original has not yet established the revision we can edit."""
 
 
 @dataclass
@@ -1931,6 +2646,8 @@ class _EditState:
     capture: str | None = None
     hold: object = None
     conflicted: bool = False
+    preserve_companion: bool = False
+    filing_done: threading.Event | None = field(default=None, repr=False, compare=False)
     lock: object = field(default_factory=threading.RLock, repr=False, compare=False)
 
 
@@ -1944,8 +2661,16 @@ class _EditHold:
     claim: _Claim | None
     fd: int | _WindowsHandle | None
     users: int = 1
+    marker_owner: object = None
+    recovery_owners: list = field(default_factory=list)
 
     def __del__(self):
+        for owner in self.recovery_owners:
+            owner.close()
+        self.recovery_owners.clear()
+        if self.marker_owner is not None:
+            self.marker_owner.close()
+            self.marker_owner = None
         if self.fd is not None:
             _close_hold_handle(self.fd)
             self.fd = None
@@ -1990,6 +2715,7 @@ def edit_source(path):
     """Read both actual companions under the stem claim, never just the PNG."""
     path = Path(path)
     with _IO_LOCK, _Root(path.parent) as root:
+        _recover(root)
         claim = _claim(root, path)
         try:
             state, _, _ = _read_edit(root, path)
@@ -2005,6 +2731,7 @@ def load_edit(path, *, fallback=True):
     from .scene import Document
     path = Path(path)
     with _IO_LOCK, _Root(path.parent) as root:
+        _recover(root)
         claim = _claim(root, path)
         try:
             state, pixels, archive = _read_edit(root, path)
@@ -2013,14 +2740,17 @@ def load_edit(path, *, fallback=True):
             doc = None
             if archive is not None:
                 try:
-                    with warnings.catch_warnings():
-                        if fallback:
-                            warnings.simplefilter('ignore')
+                    with warnings.catch_warnings(record=True) as seen:
+                        warnings.simplefilter('always')
                         doc = Document.load_bytes(archive, root.folder / state.companion[0])
+                    state.preserve_companion = bool(seen)
+                    if not fallback:
+                        for warning in seen:
+                            warnings.warn(str(warning.message), warning.category)
                 except Exception:
                     if not fallback:
                         raise
-                    pass  # raw fallback still binds the actual companion revision
+                    state.preserve_companion = True
             if doc is None:
                 if not fallback:
                     raise FileNotFoundError(str(path))
@@ -2046,7 +2776,8 @@ def capture_source(path):
     path = Path(path)
     with _IO_LOCK, _Root(path.parent) as root:
         record = _RESERVATIONS[str(path)]
-        state = _EditState(record[3], None, None, capture=path.name)
+        state = _EditState(record[3], None, None, capture=path.name,
+                           filing_done=threading.Event())
         _RESERVATIONS[str(path)] = (*record[:4], state)
         return state
 
@@ -2073,6 +2804,7 @@ def pending_edit(path, expected=None) -> _EditHold:
     """Admission precedes debounce. One editor's queued snapshots share lineage."""
     path = Path(path)
     with _IO_LOCK, _Root(path.parent) as root:
+        _recover(root)
         state = expected
         if state is not None and state.conflicted:
             raise RecentConflict('Save conflict: another editor saved this capture; use Save As')
@@ -2106,10 +2838,13 @@ def pending_edit(path, expected=None) -> _EditHold:
         state.hold = hold
         marker = path.stem + '.pending-' + uuid.uuid4().hex
         try:
-            hold.marker_identity = root.create(marker)
+            hold.marker_owner = _owned_marker(root, marker)
+            hold.marker_identity = hold.marker_owner.identity
             hold.marker = marker
         except OSError:
-            return hold  # durable claim intentionally survives failure/crash
+            # The claim survives marker failure while its owner lives;
+            # _recover reclaims a dead owner's (s73 ruling).
+            return hold
         claim.release(root)
         hold.claim = None
         return hold
@@ -2123,6 +2858,9 @@ def _editing(path, holds):
         yield None
         return
     first = holds[0]
+    done = first.state.filing_done
+    if done is not None and not done.is_set():
+        raise _FilingPending('The capture has not finished filing; edits remain unsaved')
     if first.state.conflicted:
         raise RecentConflict('Save conflict: another editor saved this capture; use Save As')
     with _Root.held(first) as root:
@@ -2180,12 +2918,19 @@ def _finish_hold(root, hold, abandon):
         return
     if hold.marker is not None:
         try:
-            root.unlink(hold.marker, hold.marker_identity)
+            if hold.marker_owner is not None:
+                hold.marker_owner.release(root)
+                hold.marker_owner = None
+            else:
+                root.unlink(hold.marker, hold.marker_identity)
         except FileNotFoundError:
             pass
     if hold.claim is not None:
         hold.claim.release(root)
         hold.claim = None
+    for owner in hold.recovery_owners:
+        owner.close()
+    hold.recovery_owners.clear()
     hold.users = 0
     hold.state.hold = None
     if hold.fd is not None:
@@ -2208,23 +2953,37 @@ class _EditableTarget(str):
         return self
 
     def write_encoded(self, data):
-        from .scene import _NEW_FILE_MODE
         root, state = self.root, self.state
         name = Path(self).name
         expected = state.companion
         with _Stage(root) as stage:
             staged_old = False
             old_data = old_info = old_fd = None
+            temporary_identity = None
             # Keep the old inode pinned even through rollback. Its ctime can
             # change on moves; a restored baseline comes from this fd only.
             with _optional_pin(root, expected) as pinned:
                 if pinned is not None:
                     old_data, old_info, old_fd = pinned
-                mode = stat.S_IMODE(old_info.st_mode) if old_info else _NEW_FILE_MODE
+                mode = (stat.S_IMODE(old_info.st_mode) if old_info else
+                        0o600 if isinstance(root, _WindowsRoot) else
+                        stat.S_IMODE(root.stat(state.original[0]).st_mode) if state.original else 0o600)
                 try:
                     with stage.temporary('editable.tmp', data, mode) as fd:
+                        temporary_identity = _identity(_fd_info(fd))
+                        stage.record('editable.tmp', name,
+                            _fingerprint(name, data, _fd_info(fd)), 'disposable')
                         _check_edit_root(root)
                         if expected is not None:
+                            if state.preserve_companion:
+                                # Preserve the exact unsupported archive BEFORE
+                                # the first replacement. Opening alone is read-only.
+                                backup = _recovery_name(name)
+                                root.publish(name, backup)
+                                copied, copied_info = root.read(backup)
+                                if not _moved_matches(name, copied, copied_info, expected[1]):
+                                    raise RecentConflict('Save conflict: recovery copy changed; use Save As')
+                            stage.record('previous', name, expected[1])
                             _rename_noreplace(root, name, stage, 'previous')
                             staged_old = True
                             moved, info = stage.read('previous')
@@ -2242,6 +3001,7 @@ class _EditableTarget(str):
                         # from whatever a later UI callback sees by pathname.
                         revision = (name, _fingerprint(name, data, info))
                         state.companion = revision
+                        state.preserve_companion = False
                         if staged_old:
                             stage.unlink('previous', _identity(old_info))
                             staged_old = False
@@ -2249,7 +3009,16 @@ class _EditableTarget(str):
                         return revision
                 except BaseException as error:
                     if staged_old:
-                        restored = _restore(stage, 'previous', root, name)
+                        try:
+                            restored = _restore(stage, 'previous', root, name)
+                        except OSError:
+                            # The editor still owns this failed operation and
+                            # its notice names this exact retained location.
+                            # Death/finish releases the lease for later recovery.
+                            if state.hold is not None:
+                                state.hold.recovery_owners.append(stage.owner)
+                                stage.owner = None
+                            raise
                         if restored != name:
                             raise RecentConflict(f'Save conflict; previous file kept at {root.folder / restored}; use Save As') from error
                         if old_fd is not None and _moved_matches(name, old_data, _fd_info(old_fd), expected[1]):
@@ -2261,7 +3030,8 @@ class _EditableTarget(str):
                     # Only this private temp may be removed. Failed recovery
                     # work is retained, never swept by later operations.
                     try:
-                        stage.unlink('editable.tmp')
+                        if temporary_identity is not None:
+                            stage.unlink('editable.tmp', temporary_identity)
                     except FileNotFoundError:
                         pass
                     except OSError as error:
@@ -2313,6 +3083,7 @@ def writer() -> QThreadPool:
 class _Filer(QObject):
     filed = Signal(str)
     failed = Signal(str)
+    expiryWarning = Signal(str)
 
 
 class _FileJob(QRunnable):
@@ -2325,12 +3096,16 @@ class _FileJob(QRunnable):
 
     def run(self) -> None:
         try:
+            notices = []
             try:
-                path = self.store.file(self.image, path=self.path, keep=self.keep)
+                path = self.store.file(self.image, path=self.path, keep=self.keep,
+                                       expiry_notice=notices.append)
             except Exception as e:      # noqa: BLE001 - never fail a capture
                 self.signals.failed.emit(str(e))
                 return
             self.signals.filed.emit(str(path))
+            for notice in notices:
+                self.signals.expiryWarning.emit(notice)
         except RuntimeError:            # the pane closed meanwhile
             pass
 
@@ -2362,6 +3137,7 @@ class _Saver(QObject):
 class WriteOutcome:
     error: str | None = None
     markers: tuple = ()
+    waiting_for_capture: bool = False
 
 
 class _SaveJob(QRunnable):
@@ -2378,8 +3154,17 @@ class _SaveJob(QRunnable):
         from .scene import write_project
         try:
             try:
+                # Filing and autosave run on different pools. Wait only here,
+                # outside locks and off the UI thread. A slow filer can wake
+                # a retry later. Revision checks still guard every publication.
+                for hold in self.outcome.markers:
+                    done = hold.state.filing_done
+                    if done is not None:
+                        done.wait(2)
+                        break
                 _write_editable(self.path, self.meta, self.base, self.outcome.markers)
             except Exception as e:      # noqa: BLE001 - never raise on a thread
+                self.outcome.waiting_for_capture = isinstance(e, _FilingPending)
                 self.outcome.error = _one_line(e)
                 self.signals.failed.emit(self.doc, self.gen, self.path,
                                          self.outcome.error)
@@ -2530,9 +3315,11 @@ class _ThumbList(QListWidget):
     bar, so the docked pane takes no more of the canvas than it needs."""
 
     canvasRequested = Signal()
+    openRequested = Signal(str)
 
     def event(self, event):
-        if event.type() == QEvent.ShortcutOverride and event.key() == Qt.Key_Escape:
+        if (event.type() == QEvent.ShortcutOverride
+                and event.key() in (Qt.Key_Escape, Qt.Key_Delete, Qt.Key_Return, Qt.Key_Enter)):
             event.accept()
             return True
         if (event.type() == QEvent.ShortcutOverride
@@ -2544,6 +3331,14 @@ class _ThumbList(QListWidget):
         return super().event(event)
 
     def keyPressEvent(self, event):
+        if event.key() == Qt.Key_Delete:
+            event.accept()             # list focus grants no canvas deletion
+            return
+        if event.key() in (Qt.Key_Return, Qt.Key_Enter):
+            if self.currentItem() is not None:
+                self.openRequested.emit(self.currentItem().data(Qt.UserRole))
+            event.accept()
+            return
         if event.key() == Qt.Key_Escape:
             event.accept()
             self.canvasRequested.emit()
@@ -2582,6 +3377,8 @@ class RecentPane(QDockWidget):
     saveRequested = Signal(str)
     filingFailed = Signal(str)
     filingFinished = Signal(str)
+    expiryWarning = Signal(str)
+    removalNotice = Signal(str)
     redockRequested = Signal()
     # The captures deleted from the pane (their PNG paths), so the window
     # can let go of the one it is showing.
@@ -2604,7 +3401,11 @@ class RecentPane(QDockWidget):
         self._reveal_timer = QTimer(self)
         self._reveal_timer.setSingleShot(True)
         self._reveal_timer.timeout.connect(self._reveal_changed_document)
-        self._thumbs: dict[tuple[str, int], QPixmap] = {}
+        self._thumbs: dict[tuple, QPixmap] = {}
+        self._preview_queue = []
+        self._preview_timer = QTimer(self)
+        self._preview_timer.setSingleShot(True)
+        self._preview_timer.timeout.connect(self._draw_next_preview)
         self._last_click: tuple[str, int] | None = None
         self.opening_thumbnail = False
         body = QWidget(self)
@@ -2658,7 +3459,15 @@ class RecentPane(QDockWidget):
         self.list.customContextMenuRequested.connect(self._menu_at)
         self.list.itemClicked.connect(self._clicked)
         self.list.itemDoubleClicked.connect(self._double_clicked)
+        self.list.openRequested.connect(self._request_thumbnail)
         box.addWidget(self.find)
+        # Quick capture may minimize the editor before anyone sees its
+        # temporary status message. Keep the details available in Recent.
+        self.expiry_details = QPushButton("Older captures kept", body)
+        self.expiry_details.hide()
+        self.expiry_details.clicked.connect(self._show_expiry_details)
+        self.expiryWarning.connect(self._remember_expiry_warning)
+        box.addWidget(self.expiry_details)
         box.addWidget(self.empty)
         box.addWidget(self.skipped)
         box.addWidget(self.list, 1)
@@ -2667,6 +3476,7 @@ class RecentPane(QDockWidget):
         self._filer = _Filer(self)
         self._filer.filed.connect(self._filed)
         self._filer.failed.connect(self._failed)
+        self._filer.expiryWarning.connect(self.expiryWarning)
         self.visibilityChanged.connect(
             lambda shown: self.refresh() if shown else None)
         self.dockLocationChanged.connect(self._dock_location)
@@ -2816,8 +3626,22 @@ class RecentPane(QDockWidget):
                     and Path(path).stem.casefold() == self._bound_stem)
 
     def _filed(self, path):
+        self.expiry_details.hide()
         self.refresh()
         self.filingFinished.emit(path)
+
+    def _remember_expiry_warning(self, message):
+        self.expiry_details.setAccessibleDescription(message)
+        self.expiry_details.show()
+
+    def _show_expiry_details(self):
+        box = QMessageBox(QMessageBox.Information, "Older captures kept", "",
+                          QMessageBox.Ok, self)
+        box.setTextFormat(Qt.PlainText)
+        box.setText("Recent may contain more pictures than your chosen limit.")
+        box.setDetailedText(self.expiry_details.accessibleDescription())
+        box.exec()
+        box.deleteLater()
 
     # -- filing ---------------------------------------------------------------
     def file_capture(self, image: QImage, wait: bool = False,
@@ -2826,12 +3650,16 @@ class RecentPane(QDockWidget):
         worker thread (at once with wait=True, for tests); the pane
         refreshes when it lands."""
         if wait:
+            notices = []
             try:
-                self.store.file(image, path=path, keep=keep)
+                filed = self.store.file(image, path=path, keep=keep,
+                                        expiry_notice=notices.append)
             except Exception as e:      # noqa: BLE001
                 self._failed(str(e))
                 return
-            self._filed(str(path or ''))
+            self._filed(str(filed))
+            for notice in notices:
+                self.expiryWarning.emit(notice)
             return
         QThreadPool.globalInstance().start(
             _FileJob(self.store, image.copy(), self._filer, path, keep))
@@ -2864,6 +3692,7 @@ class RecentPane(QDockWidget):
             state = (order + [s for s in old_order if s not in seen],
                      current or old_current, selected if current else old_selected)
         self.cancel_find()
+        self._cancel_previews()
         self._find_query = _find_text(self.find.text().strip())
         self.skipped.hide()
         if self._find_query:
@@ -2888,6 +3717,8 @@ class RecentPane(QDockWidget):
         self._find_state = None
 
     def _display_files(self, files, *, searching=False, state=None):
+        self._cancel_previews()
+        files = list(files)
         dpr = max(1.0, self.devicePixelRatioF())
         now = QDateTime.currentDateTime()
         state = self._view_state() if state is None else state
@@ -2896,6 +3727,7 @@ class RecentPane(QDockWidget):
         small = QFont(self.list.font())
         small.setPixelSize(round(11 * theme.ui_scale()))
         try:
+            directory = _root_identity(self.store.folder) if len(files) > IMMEDIATE_PREVIEWS else None
             groups = self.store._inventory()
         except OSError:
             groups = None
@@ -2904,22 +3736,64 @@ class RecentPane(QDockWidget):
             # preview and corrupt-base fallback as the ordinary list.
             entries = groups.get(Path(path).stem.casefold(), []) if groups is not None else []
             key = _thumb_key(path, entries=entries) if groups is not None else None
-            pm = (self._thumbs.get(key) or thumbnail(path, THUMB, dpr, entries=entries)) if key else QPixmap()
+            pm = self._thumbs.get(key, QPixmap()) if key else QPixmap()
+            queued = key and pm.isNull() and len(files) > IMMEDIATE_PREVIEWS
+            if key and pm.isNull() and not queued:
+                pm = thumbnail(path, THUMB, dpr, entries=entries)
             if not pm.isNull():
                 keep[key] = pm
-            elif not searching:
+            elif not searching and not queued:
                 continue
             item = QListWidgetItem(pm, time_label(taken_at(path), now))
             item.setData(Qt.UserRole, str(path))
+            item.setData(PREVIEW_ROLE, _PreviewRevision(key))
             item.setToolTip(path.name)
             item.setForeground(theme.color("time-ink"))
             item.setFont(small)
             item.setTextAlignment(Qt.AlignHCenter)
             self.list.addItem(item)
             self._mark(item)
+            if queued:
+                self._preview_queue.append((path, entries, key, item, dpr, directory, searching))
         self._thumbs = keep
         self.empty.setVisible(self.list.count() == 0)
         self._settle_view(state)
+        if self._preview_queue:
+            self._preview_timer.start(0)
+
+    def _cancel_previews(self):
+        self._preview_timer.stop()
+        self._preview_queue.clear()
+
+    def _draw_next_preview(self):
+        """One uncached decode per event turn; never carry an old tile forward.
+
+        The discovery listing is shared. Recheck the admitted root and the
+        two file revisions around the decode, without rescanning the library.
+        A refresh, query or theme change cancels the outstanding queue.
+        """
+        if not self._preview_queue:
+            return
+        path, entries, key, item, dpr, directory, searching = self._preview_queue.pop(0)
+        pm = QPixmap()
+        try:
+            if (_root_identity(self.store.folder) == directory
+                    and _thumb_key(path, entries=entries) == key):
+                pm = thumbnail(path, THUMB, dpr, entries=entries)
+                if (_root_identity(self.store.folder) != directory
+                        or _thumb_key(path, entries=entries) != key):
+                    pm = QPixmap()
+        except OSError:
+            pass
+        if not pm.isNull():
+            self._thumbs[key] = pm
+            item.setIcon(QIcon(pm))
+            item.setData(PREVIEW_ROLE, _PreviewRevision(key))
+        elif not searching:
+            self.list.takeItem(self.list.row(item))
+        self.empty.setVisible(self.list.count() == 0)
+        if self._preview_queue:
+            self._preview_timer.start(0)
 
     def cancel_find(self):
         self._find_epoch += 1
@@ -2928,9 +3802,16 @@ class RecentPane(QDockWidget):
         for cancel in self._find_tasks.values():
             cancel.set()
 
+    def shutdown_find(self, timeout=5000):
+        """Bound shutdown while a cancelled reader is still inside a file."""
+        self.cancel_find()
+        self._cancel_previews()
+        return self._find_pool.waitForDone(timeout)
+
     def find_pending(self):
         return (self._find_timer.isActive() or self._find_requested is not None
-                or any(not c.is_set() for c in self._find_tasks.values()))
+                or any(not c.is_set() for c in self._find_tasks.values())
+                or bool(self._find_query and self._preview_queue))
 
     def _start_find(self):
         epoch = self._find_requested
@@ -2969,14 +3850,21 @@ class RecentPane(QDockWidget):
             shown = Path(item.data(Qt.UserRole))
             if os.path.normcase(str(shown)) not in mine:
                 continue
-            key = _thumb_key(shown)
-            pm = thumbnail(shown, THUMB, dpr) if key else QPixmap()
+            try:
+                entries = self.store._inventory().get(shown.stem.casefold(), [])
+            except OSError:
+                entries = []
+            key = _thumb_key(shown, entries=entries)
+            # An autosave owns this row now, including a deferred cold tile.
+            self._preview_queue = [job for job in self._preview_queue if job[3] is not item]
+            pm = thumbnail(shown, THUMB, dpr, entries=entries) if key else QPixmap()
             if pm.isNull():
                 break
             for old in [k for k in self._thumbs if k[0] == str(shown)]:
                 del self._thumbs[old]
             self._thumbs[key] = pm
             item.setIcon(QIcon(pm))
+            item.setData(PREVIEW_ROLE, _PreviewRevision(key))
             if self._find_query:
                 # Recheck membership without blanking or rebuilding the
                 # displayed results while the worker reads the new text.
@@ -3024,13 +3912,17 @@ class RecentPane(QDockWidget):
         a_open.setEnabled(path is not None)
         a_save.setEnabled(path is not None)
         a_delete.setEnabled(path is not None)
+        snapshot = None
         try:
-            a_clear.setEnabled(bool(self.store.library_snapshot().captures))
+            snapshot = self.store.library_snapshot()
+            a_clear.setEnabled(bool(snapshot.captures))
         except OSError:
             a_clear.setEnabled(False)
-        a_open.triggered.connect(lambda: self.openRequested.emit(path))
+            a_delete.setEnabled(False)
+        a_open.triggered.connect(lambda: self._request_thumbnail(path))
         a_save.triggered.connect(lambda: self.saveRequested.emit(path))
-        a_delete.triggered.connect(lambda: self.delete(path))
+        revision = item.data(PREVIEW_ROLE) if item is not None else None
+        a_delete.triggered.connect(lambda: self.delete(path, snapshot=snapshot, revision=revision))
         a_show.triggered.connect(self.show_folder)
         a_clear.triggered.connect(self.clear)
         return menu
@@ -3040,16 +3932,35 @@ class RecentPane(QDockWidget):
         menu.exec(self.list.viewport().mapToGlobal(pos))
         menu.deleteLater()
 
-    def delete(self, path: str | None) -> None:
+    def delete(self, path: str | None, *, snapshot=None, revision=None) -> None:
         """Remove the capture (its PNG and its editable) and its thumbnail;
-        no question."""
+        no question. A menu grants authority only over its admitted revision."""
         if path:
             try:
-                self.store.delete(Path(path))
+                snapshot = snapshot or self.store.library_snapshot()
+                capture = next((c for c in snapshot.captures
+                                if c.path.stem.casefold() == Path(path).stem.casefold()), None)
+                if capture is not None and revision is not None:
+                    entries = [snapshot.folder / name for name, _ in capture.entries]
+                    current = _thumb_key(Path(path), entries=entries)
+                    if current is not None and current != revision.key:
+                        raise OSError('Capture changed since it was displayed; refresh Recent before deleting it')
+                # A menu's old target never authorizes a later arrival.
+                confirmed = _LibrarySnapshot(snapshot.folder, snapshot.directory,
+                                             (capture,) if capture else ())
+                gone = self.store.clear(confirmed)
             except OSError as e:
-                self._failed(str(e))
+                gone = getattr(e, 'removed', None)
+                if gone is None:
+                    gone = _RemovalResult()
+                    try:
+                        gone.remaining_count = len(self.store.library_snapshot().captures)
+                    except OSError:
+                        pass
+                self.filingFailed.emit('Delete could not finish. ' + gone.message() + ' ' + _one_line(e))
             else:
-                self.deleted.emit([str(png_for(path))])
+                self.removalNotice.emit(gone.message())
+            self.deleted.emit([str(png_for(p)) for p in gone])
         self.refresh()
 
     def show_folder(self) -> bool:
@@ -3065,12 +3976,12 @@ class RecentPane(QDockWidget):
         try:
             snapshot = self.store.library_snapshot()
         except OSError as error:
-            self._failed(str(error))
+            self.filingFailed.emit('Clear recent captures could not start: ' + _one_line(error))
             return False
         if not snapshot.captures:
             return False
         answer = QMessageBox.question(
-            self, "Annotshot", CLEAR_QUESTION.format(count=len(snapshot.captures)),
+            self, "Annotshot", clear_question(len(snapshot.captures), bool(self.find.text().strip())),
             QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel)
         if answer != QMessageBox.Yes:
             return False
@@ -3078,30 +3989,31 @@ class RecentPane(QDockWidget):
         try:
             gone = self.store.clear(snapshot)
         except OSError as error:
-            gone = getattr(error, 'removed', [])
-            self._failed(str(error))
+            gone = getattr(error, 'removed', _RemovalResult())
+            self.filingFailed.emit('Clear recent captures could not finish. ' + gone.message() + ' ' + _one_line(error))
             success = False
+        else:
+            self.removalNotice.emit(gone.message())
         self.deleted.emit([str(png_for(p)) for p in gone])
         self.refresh()
         return success
 
 
-def _mtime(path: Path) -> int:
-    try:
-        return path.stat().st_mtime_ns
-    except OSError:
-        return 0
-
-
 def _thumb_key(path: Path, *, entries=None) -> tuple | None:
-    """A thumbnail is drawn again only when one of the capture's two files
-    changed (the editable's mtime moves with every autosave)."""
+    """A thumbnail follows both revisions, including same-mtime replacements."""
     try:
         source, companion = (RecentStore(lambda: Path(path).parent).companions(path)
                              if entries is None else _companions(path, entries))
     except OSError:
         return None
-    png, editable = _mtime(source), _mtime(companion)
+
+    def revision(file):
+        try:
+            return _version(file.lstat())
+        except OSError:
+            return None
+
+    png, editable = revision(source), revision(companion)
     if not png and not editable:
         return None
     return (str(path), png, editable)

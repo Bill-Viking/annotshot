@@ -54,6 +54,8 @@ def _classify(event, composition, altgr):
     if (composition == 'dead' and not independent and 0 < key <= 0x10ffff
             and chr(key).isprintable()):
         return 'continuation', None
+    if key in (Qt.Key_Backspace, Qt.Key_Delete) and not flags & ~_PAD:
+        return 'clear', None
     seq = QKeySequence(QKeyCombination(flags, Qt.Key(key)))
     if seq.isEmpty() or QKeySequence.fromString(seq.toString(_PORTABLE), _PORTABLE) != seq:
         return 'retire', None
@@ -280,6 +282,7 @@ def _layout(face, fm, space):
 
 class ShortcutField(QLineEdit):
     chordEntered = Signal(object)
+    clearRequested = Signal()
     guidanceChanged = Signal(str)
 
     def __init__(self, sequence=QKeySequence(), parent=None, *, owner=None):
@@ -591,7 +594,7 @@ class ShortcutField(QLineEdit):
             if event.isAutoRepeat():
                 return True
             key, flags = event.key(), event.modifiers()
-            if decision in ('modifier', 'base'):
+            if decision in ('modifier', 'base', 'clear'):
                 if decision == 'modifier':
                     flags |= _MODIFIERS[key]
                 self._reconcile(flags)
@@ -599,7 +602,15 @@ class ShortcutField(QLineEdit):
                 if physical is None:
                     self._present(flags if self._local_modifiers else None)
                     return True
-                if decision == 'modifier':
+                if decision == 'clear':
+                    # A completed choice, not the trailing button's draft.
+                    # Keep the physical down recorded so a duplicate/tail
+                    # cannot clear a newer binding after a refresh or blur.
+                    generation = self._generation + 1
+                    self.endInput('clear key')
+                    if isValid(self) and self._generation == generation:
+                        self.clearRequested.emit()
+                elif decision == 'modifier':
                     if key == Qt.Key_AltGr:
                         # AltGr is not a composition terminal or a new value.
                         # Its unspellable preview also keeps an independent ×.

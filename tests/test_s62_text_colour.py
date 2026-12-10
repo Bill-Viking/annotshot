@@ -130,7 +130,7 @@ def test_callout_without_fill(windows):
 def test_creation_has_one_undo_step_and_redo_keeps_ink(windows):
     w = windows()
     arm(w)
-    item = gesture(w)
+    item = gesture(w, end=(340, 110))  # keep a deliberately sized empty box
     assert colour(item) == "#ffffff"
     assert w.doc.undo_stack.count() == 1
     w.doc.end_text_edit()
@@ -146,13 +146,14 @@ def test_creation_has_one_undo_step_and_redo_keeps_ink(windows):
 def test_selected_colour_button_and_move_never_rechoose(windows, monkeypatch):
     w = windows()
     arm(w)
-    item = gesture(w)
+    item = gesture(w, end=(340, 110))  # keep a deliberately sized empty box
     assert colour(item) == "#ffffff"
     w.doc.end_text_edit()
     monkeypatch.setattr(QColorDialog, "getColor", lambda *a, **k: QColor("black"))
     QTest.mouseClick(w.c_text, Qt.LeftButton)
     assert colour(item) == "#000000"  # explicit black on dark is kept
     before = item.geom()
+    pick(w, Tool.SELECT)
     w.doc.clearSelection()
     gesture(w, (70, 70), (90, 90))
     assert item.geom() != before
@@ -271,7 +272,7 @@ def test_alternating_backgrounds_and_restart(windows, remember):
 def test_reopen_duplicate_and_reconstruct_keep_object_colour(windows, tmp_path):
     w = windows()
     arm(w)
-    item = gesture(w)
+    item = gesture(w, end=(340, 110))  # keep a deliberately sized empty box
     assert colour(item) == "#ffffff"
     w.doc.end_text_edit()
     w.doc.set_base(picture("#FFFFFF"))

@@ -39,7 +39,8 @@ def window(qapp):
 
 def test_main_window_builds_without_showing(window):
     assert not window.isVisible()
-    texts = [a.text() for a in window.findChildren(type(window.a_copy))]
+    from PySide6.QtGui import QAction
+    texts = [a.text() for a in window.findChildren(QAction)]
     for t in ("Capture", "Open…", "Save…", "Copy image", "Close picture", "Undo",
               "Redo",
               "Select", "Text", "Callout", "Rect", "Ellipse", "Arrow",
@@ -74,7 +75,8 @@ def test_tool_drag_creates_one_item_then_move_is_one_step(window):
     assert rect.geom() == (round(p0.x()), round(p0.y()),
                            round(p1.x()) - round(p0.x()), round(p1.y()) - round(p0.y()))
     assert doc.undo_stack.count() == 1 and rect.isSelected()
-    assert view.tool is Tool.SELECT and window.tool_actions[Tool.SELECT].isChecked()
+    assert view.tool is Tool.RECT and window.tool_actions[Tool.RECT].isChecked()
+    window.tool_actions[Tool.SELECT].trigger()
     g = rect.geom()
     drag(view, QPoint(180, 150), QPoint(230, 170))         # move it
     assert doc.undo_stack.count() == 2
@@ -676,7 +678,7 @@ def test_the_save_actions_say_what_they_keep(window):
     assert mainwindow.OPEN_FILTER == "Annotshot editable (*.annotshot *.snagup)"
 
 
-def test_pen_tool_drag_draws_one_stroke_then_selects(window):
+def test_pen_tool_drag_draws_one_stroke_and_keeps_pen_active(window):
     """A drag with the Pen tool makes ONE pen stroke through the drag's
     points; completion selects; a drag under 4 px keeps Pen armed."""
     from annotshot.items import PenItem
@@ -699,7 +701,7 @@ def test_pen_tool_drag_draws_one_stroke_then_selects(window):
     assert (round(last.x()), round(last.y())) == (round(s1.x()), round(s1.y()))
     assert doc.undo_stack.count() == 1 and not pen.isSelected()
     assert doc.undo_stack.undoText() == "Add Pen stroke"
-    assert view.tool is Tool.SELECT and window.tool_actions[Tool.SELECT].isChecked()
+    assert view.tool is Tool.PEN and window.tool_actions[Tool.PEN].isChecked()
     assert not doc.selected()
     window.tool_actions[Tool.PEN].trigger()
     assert window.sel_heading.text() == "New pen strokes"

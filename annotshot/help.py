@@ -7,6 +7,9 @@ the user's own keys at the top, and two buttons to the project's pages.
 """
 from __future__ import annotations
 
+import os
+import posixpath
+import re
 import sys
 import time
 from pathlib import Path
@@ -42,6 +45,7 @@ NO_MANUAL = ("The user manual is not in this copy of Annotshot. "
              "Click Open on GitHub to read it there.")
 NO_KEY = "no key"
 ICON_SIZE = 64
+BUILD_STAMP = "annotshot-build.txt"
 
 
 def open_url(url: str) -> bool:
@@ -54,17 +58,97 @@ def _root() -> Path:
     return app_root()
 
 
+def _reader_roots(root: Path) -> tuple[Path, ...]:
+    """Allow PyInstaller's data links only inside the running Mac bundle.
+
+    Resolve the app itself first. A redirected Contents, Frameworks or
+    Resources directory must never make its destination a trusted root.
+    The caller handles missing paths and symlink loops.
+    """
+    admitted = root.resolve(strict=True)
+    if not admitted.is_dir() or not os.access(admitted, os.R_OK | os.X_OK):
+        return ()
+    if sys.platform != "darwin" or not getattr(sys, "frozen", False):
+        return (admitted,)
+
+    exe = Path(sys.executable)
+    app = exe.parent.parent.parent
+    if app.suffix != ".app" or exe.parent != app / "Contents" / "MacOS":
+        return (admitted,)  # a plain one-folder build
+    contents = app.resolve(strict=True) / "Contents"
+    if (admitted != contents / "Frameworks"
+            or exe.resolve(strict=True).parent != contents / "MacOS"):
+        return ()
+    resources = contents / "Resources"
+    if (resources.is_dir() and resources.resolve(strict=True) == resources
+            and os.access(resources, os.R_OK | os.X_OK)):
+        return admitted, resources
+    return (admitted,)
+
+
+def _local_file(url: QUrl, base: QUrl = QUrl(), root: Path | None = None) -> Path | None:
+    """Resolve a document resource, then admit a readable file under the
+    canonical bundle roots. Reject network names before any filesystem call.
+    The text readers, Qt loader and image fitter share this boundary."""
+    if (not url.isValid() or url.authority() or url.scheme() not in ("", "file")
+            or url.path().startswith("//") or "\\" in url.path()):
+        return None
+    local = base.resolved(url)
+    if not local.isValid() or not local.isLocalFile() or local.authority():
+        return None
+    name = local.toLocalFile()
+    # Qt accepts UNC names as local files, including file:////server/share.
+    # Backslashes are not used in bundled document URLs on any platform.
+    if not name or "\\" in name or name.startswith("//"):
+        return None
+    try:
+        roots = _reader_roots(_root() if root is None else root)
+        path = Path(name).resolve(strict=True)
+        # Keep the host's case and drive semantics for both roots.
+        if (any(path.is_relative_to(folder) for folder in roots)
+                and path.is_file() and os.access(path, os.R_OK)):
+            return path
+    except (OSError, RuntimeError, ValueError):
+        pass
+    return None
+
+
+def _bundled_text(relative: Path | str, root: Path | None = None) -> str | None:
+    root = _root() if root is None else root
+    path = _local_file(QUrl.fromLocalFile(str(root / relative)), root=root)
+    if path is not None:
+        try:
+            text = path.read_text(encoding="utf-8")
+            return text if text.strip() else None
+        except (OSError, UnicodeDecodeError):
+            pass
+    return None
+
+
+def _project_link(url: QUrl) -> bool:
+    """Only HTTPS pages in this repository may leave the offline reader."""
+    if (not url.isValid() or url.scheme() != "https" or url.host() != "github.com"
+            or "@" in url.authority() or url.port() not in (-1, 443)):
+        return False
+    path = url.path(QUrl.FullyDecoded)
+    if "\\" in path:
+        return False
+    parts = posixpath.normpath(path).split("/")
+    return parts[:3] == ["", "Bill-Viking", "annotshot"]
+
+
 # -- About ----------------------------------------------------------------------
 def build_stamp() -> str:
-    """When this build's own code was last written, in the reader's local
-    time: the newest file of the app's package when run from source, the
-    program file when packaged. Two builds with one version number are told
-    apart by it. '' when the dates cannot be read."""
-    # ASSUMES: the app's own files can be read for their dates. Tested
-    # false: an unreadable folder or program file gives '' and no line.
+    """The packaged build instant, in the reader's local time; from source,
+    the newest package file's date. An unreadable/invalid stamp gives ''."""
+    # ASSUMES: packaging carries a valid epoch stamp. A damaged/missing stamp
+    # omits the line; installation dates are never substituted for it.
     try:
         if getattr(sys, "frozen", False):
-            stamp = Path(sys.executable).stat().st_mtime
+            raw = _bundled_text(BUILD_STAMP)
+            if raw is None or re.fullmatch(r"[0-9]{1,12}", raw.strip()) is None:
+                return ""
+            stamp = int(raw.strip())
         else:
             stamp = max(f.stat().st_mtime
                         for f in Path(__file__).resolve().parent.glob("*.py"))
@@ -134,6 +218,11 @@ def about_widget(parent=None, on_help=None) -> QWidget:
     link.setTextInteractionFlags(Qt.TextBrowserInteraction)
     link.setOpenExternalLinks(True)
     box.addWidget(link)
+    if on_help is not None:
+        help_button = QPushButton("Help", w)
+        help_button.setObjectName("helpButton")
+        help_button.clicked.connect(on_help)
+        box.addWidget(help_button)
     feedback = QPushButton("Send feedback…", w)
     feedback.setObjectName("feedbackButton")
     feedback.setToolTip(feedback_support.TIP)
@@ -145,11 +234,6 @@ def about_widget(parent=None, on_help=None) -> QWidget:
     notices.setObjectName("noticesButton")
     notices.clicked.connect(lambda: show_notices(w.window()))
     buttons.addWidget(notices)
-    if on_help is not None:
-        help_button = QPushButton("Help", w)
-        help_button.setObjectName("helpButton")
-        help_button.clicked.connect(on_help)
-        buttons.addWidget(help_button)
     buttons.addStretch(1)
     box.addLayout(buttons)
     box.addStretch(1)
@@ -249,12 +333,7 @@ def shortcuts_markdown(rows) -> str:
 
 def manual_text(root: Path | None = None) -> str | None:
     from .__main__ import MANUAL
-    path = (_root() if root is None else root) / MANUAL
-    try:
-        text = path.read_text(encoding="utf-8")
-        return text if text.strip() else None
-    except (OSError, UnicodeDecodeError):
-        return None
+    return _bundled_text(MANUAL, root)
 
 
 def help_markdown(rows, manual: str | None) -> str:
@@ -275,9 +354,9 @@ class LocalBrowser(QTextBrowser):
     """Read bundled pictures only, without fetching remote resources."""
 
     def loadResource(self, kind, url):
-        local = self.document().baseUrl().resolved(url)
-        if local.isLocalFile():
-            return super().loadResource(kind, local)
+        path = _local_file(url, self.document().baseUrl())
+        if path is not None:
+            return super().loadResource(kind, QUrl.fromLocalFile(str(path)))
         return None
 
 
@@ -317,9 +396,10 @@ class HelpWindow(QDialog):
     def _link(self, url):
         if url.toString() == PRIVACY_URL:
             self.privacyRequested.emit()
-        elif not url.scheme() and not url.path() and url.hasFragment():
+        elif (not url.scheme() and not url.authority() and not url.path()
+              and not url.hasQuery() and url.hasFragment()):
             self.browser.scrollToAnchor(url.fragment())
-        else:
+        elif _project_link(url):
             open_url(url.toString())
 
     def refresh(self, rows) -> None:
@@ -370,10 +450,7 @@ class PrivacyWindow(QDialog):
         from .__main__ import PRIVACY
         path = _root() / PRIVACY
         position = self.browser.verticalScrollBar().value()
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            text = ""
+        text = _bundled_text(PRIVACY) or ""
         self.browser.document().setBaseUrl(QUrl.fromLocalFile(str(path)))
         self.browser.setSearchPaths([str(path.parent)])
         # ASSUMES: the bundled policy is readable. A damaged copy keeps the
@@ -395,8 +472,8 @@ class PrivacyWindow(QDialog):
                 fmt = part.charFormat()
                 if fmt.isImageFormat():
                     fmt = fmt.toImageFormat()
-                    url = document.baseUrl().resolved(QUrl(fmt.name()))
-                    image = QImage(url.toLocalFile()) if url.isLocalFile() else QImage()
+                    path = _local_file(QUrl(fmt.name()), document.baseUrl())
+                    image = QImage(str(path)) if path is not None else QImage()
                     if not image.isNull():
                         fitted = min(width, image.width())
                         fmt.setWidth(fitted)
@@ -415,7 +492,8 @@ class PrivacyWindow(QDialog):
         # before fitting against the viewport's actual width.
         if (watched is self.browser.viewport() and event.type() == QEvent.Resize
                 and event.size().width() != event.oldSize().width()):
-            QTimer.singleShot(0, self._fit_images)
+            # Closing the window can destroy the browser before this turn.
+            QTimer.singleShot(0, self, self._fit_images)
         return super().eventFilter(watched, event)
 
     def _open_github(self):

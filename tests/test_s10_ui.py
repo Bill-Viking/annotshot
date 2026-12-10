@@ -154,7 +154,7 @@ def test_04_select_crop_are_instructions_without_defaults(window, qapp, tool):
 
 
 @pytest.mark.parametrize('tool,new,single,plural', [
-    (Tool.TEXT, 'New text', 'This text', '3 text objects'),
+    (Tool.TEXT, 'Click to type\nDrag to set width', 'This text', '3 text objects'),
     (Tool.CALLOUT, 'New callouts', 'This callout', '3 callouts'),
     (Tool.RECT, 'New rectangles', 'This rectangle', '3 rectangles'),
     (Tool.ELLIPSE, 'New ellipses', 'This ellipse', '3 ellipses'),
@@ -423,7 +423,8 @@ def test_11_letters_type_in_text_and_font_but_select_tools_in_picture(window, qa
     for tool, key in TOOL_KEYS.items():
         QTest.keyClick(window.view.viewport(), getattr(Qt, 'Key_' + key))
         assert window.view.tool is tool
-        assert window.tool_actions[tool].toolTip() == f'{tool.value} ({key})'
+        tip = 'Text — click to type or drag to set the width' if tool is Tool.TEXT else tool.value
+        assert window.tool_actions[tool].toolTip() == f'{tip} ({key})'
     assert window.set_shortcut('arrow', QKeySequence('X')) is None
     QTest.keyClick(window.view.viewport(), Qt.Key_X)
     assert window.view.tool is Tool.ARROW

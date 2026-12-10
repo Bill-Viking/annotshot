@@ -1,4 +1,14 @@
-# Annotshot 0.4.2 — security review
+# Annotshot 0.4.5 — security review
+
+**Scope.** The source review below covers 0.4.5. The installer and certificate measurements come from the 0.4.2 release. Each release has its own installers and signatures.
+
+## Changes in 0.4.6
+
+- With automatic copying on, edits can refresh the whole screenshot on the system clipboard while Annotshot still owns it. Copying selected marks in the editor also keeps an editable selection in memory. **Copy objects** shares just the selected marks. Other apps and clipboard history can read copied pictures.
+- Recent can retain hidden work files containing pictures or edits after an interrupted write or removal. It checks file identity before recovery and leaves uncertain files alone. Keep the original folder intact when recovering work.
+- The window self-check uses temporary preferences. Help reads the bundled manual and privacy page. Opening an allowed external link still hands it to the system browser.
+
+## Reviewed version 0.4.5
 
 Annotshot captures and annotates still screenshots and exports images, editable projects, Word documents and PowerPoint slides.
 
@@ -36,7 +46,7 @@ The loader imposes no archive-size, decompressed-member-size, image-dimension or
 The x64 MSI installs for all users in Program Files and adds machine-wide file associations and a Start-menu shortcut.
 The setup EXE defaults to a per-user installation and offers an all-user scope choice.
 Ordinary Windows app startup also registers its editable file types in the current user's registry.
-The public release run 43767734773 reported a successful MSI install as SYSTEM in session 0, app self-check and removal, with file hashes, registry and shortcut checks.
+The [0.4.2 release run](https://github.com/Bill-Viking/annotshot/actions/runs/43767734773) reported a successful MSI install as SYSTEM in session 0, app self-check and removal, with file hashes, registry and shortcut checks.
 That proof used `msiexec /i "<MSI>" /qn` and `msiexec /x "<ProductCode>" /qn`, with additional no-restart and logging options.
 
 ## Signatures and licences

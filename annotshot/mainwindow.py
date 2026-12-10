@@ -36,7 +36,9 @@ from PySide6.QtWidgets import (QAbstractSlider, QApplication, QButtonGroup,
                                QStyleOptionComboBox, QStyleOptionSpinBox, QStyleOptionViewItem,
                                QStyleOptionToolButton, QStylePainter, QToolBar,
                                QToolButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import QAbstractSpinBox, QLineEdit, QPlainTextEdit, QTextEdit
 
+from . import annotation_clipboard as aclip
 from . import feedback, hotkey, macos
 from .capture import CaptureSession
 from .items import HighlightItem, arrow_ink, without_alpha
@@ -76,18 +78,7 @@ CLIPBOARD_PICTURE_FORMAT = "application/x-annotshot-picture-token"
 _last_clipboard_copy = None         # token and pixels, never a widget/document
 
 
-def _is_opaque(image: QImage) -> bool:
-    """Read every pixel's alpha, excluding any scan-line padding."""
-    pixels = image.convertToFormat(QImage.Format_RGBA8888)
-    if pixels.isNull():
-        return True
-    data = bytes(pixels.constBits())
-    width, height = pixels.width(), pixels.height()
-    stride = pixels.bytesPerLine()
-    if stride == width * 4:
-        return data[3::4].count(255) == width * height
-    return all(data[row + 3:row + width * 4:4].count(255) == width
-               for row in range(0, stride * height, stride))
+_is_opaque = aclip.is_opaque      # one helper, shared with object copies
 
 
 def _release_clipboard_image():
@@ -110,8 +101,7 @@ def _release_clipboard_image():
                 or bytes(mime.data(CLIPBOARD_PICTURE_FORMAT)) != token):
             return
         picture = mime.imageData()
-        if (not isinstance(picture, QImage)
-                or picture.convertToFormat(QImage.Format_RGBA8888) != pixels):
+        if not aclip.same_pixels(picture, pixels):
             return
         # ASSUMES: as with auto-copy, no other process changes the clipboard
         # between this final ownership check and the synchronous image write.
@@ -617,6 +607,25 @@ class SaveAction(QAction):
         return key
 
 
+class ShortcutAction(QAction):
+    """An action that knows whether a key (not a click or a menu) fired it:
+    The Copy shortcut can include editable marks alongside the whole picture.
+    `by_key` is true only during that trigger."""
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.by_key = False
+
+    def event(self, e):
+        if e.type() == QEvent.Shortcut:
+            self.by_key = True
+            try:
+                return super().event(e)
+            finally:
+                self.by_key = False
+        return super().event(e)
+
+
 def _clear_alpha(item, key):
     return without_alpha(item.props[key])
 
@@ -1115,8 +1124,6 @@ class MainWindow(QMainWindow):
         bar.addPermanentWidget(self.zoom_label)
         self.view.zoomChanged.connect(
             lambda z: self.zoom_label.setText(f"{round(z * 100)} %"))
-        self.view.toolDone.connect(
-            lambda: self.tool_actions[Tool.SELECT].setChecked(True))
         self.view.menu_actions = self.menu_actions
         self._failure_status_doc = None
         self._autosave_timer = QTimer(self)
@@ -1130,6 +1137,7 @@ class MainWindow(QMainWindow):
         self._auto_copy_timer.timeout.connect(self._auto_copy_tick)
         QApplication.instance().applicationStateChanged.connect(self._copy_on_inactive)
         QApplication.instance().aboutToQuit.connect(self._flush_auto_copy)
+        QApplication.clipboard().dataChanged.connect(self._sync_paste)
         self._saver = recent._Saver(self)
         self._saver.written.connect(self._autosaved)
         self._saver.failed.connect(self._autosave_failed)
@@ -1178,6 +1186,7 @@ class MainWindow(QMainWindow):
                        self.a_zoom_out, *self.tool_actions.values()):
             action.setEnabled(enabled)
         self._selection_actions()
+        self._sync_paste()
         if not enabled:
             self.a_undo.setEnabled(False)
             self.a_redo.setEnabled(False)
@@ -1246,7 +1255,10 @@ class MainWindow(QMainWindow):
         self.recent.find.canvasRequested.connect(self._find_to_canvas)
         self.recent.saveRequested.connect(self.save_recent)
         self.recent.filingFailed.connect(self._filing_failed)
+        self.recent.expiryWarning.connect(
+            lambda text: self.statusBar().showMessage(text, 10000))
         self.recent.deleted.connect(self._recent_deleted)
+        self.recent.removalNotice.connect(lambda text: self.statusBar().showMessage(text, 10000))
         self.recent._filer.filed.connect(self._refresh_welcome_recent)
         self.recent.list.canvasRequested.connect(self._focus_canvas)
         self.recent.redockRequested.connect(self._redock_recent)
@@ -1279,7 +1291,13 @@ class MainWindow(QMainWindow):
 
     def _toggle_recent(self, checked):
         if self.state_name == "editor":
-            self.recent.setVisible(checked)
+            if checked and self.recent.isFloating():
+                self._reveal_recent()
+            else:
+                if not checked:
+                    # A delayed float activation must not undo a newer Hide.
+                    self._recent_focus_epoch = getattr(self, '_recent_focus_epoch', 0) + 1
+                self.recent.setVisible(checked)
             self._sync_recent_toggle()
 
     def _restore_recent_layout(self):
@@ -1391,18 +1409,44 @@ class MainWindow(QMainWindow):
             self.view.setFocus(Qt.ShortcutFocusReason)
 
     def _recent_filed(self, *_):
+        self._retry_after_filing(self.doc)
         # A successful stage-3 rotation can expire an unedited open picture.
         # Detach only actual absence; filtered membership says nothing about
         # ownership, and an accepted capture may still be awaiting its filer.
         source = getattr(self.doc, '_recent_source', None)
         if self.is_recent_doc() and getattr(source, 'capture', None) is None:
-            try:
-                png, editable = self.recent_store.companions(self.doc.path)
-                if not png.is_file() and not editable.is_file():
-                    self.doc.path = None
-                    self.update_title()
-            except OSError:
-                pass  # Unprovable absence never detaches a pending edit.
+            self._detach_missing_recent()
+
+    def _retry_after_filing(self, doc):
+        # Either queued signal can arrive first. Retry only a failed snapshot
+        # of the still-open capture once its own original has been published.
+        source = getattr(doc, '_recent_source', None)
+        if (doc is self.doc and doc.path and doc.written == -1
+                and getattr(doc.last_write, 'waiting_for_capture', False)
+                and source is not None and source.capture is None
+                and source.filing_done is not None and source.filing_done.is_set()
+                and not source.conflicted and doc in self._pending_edits):
+            self.autosave_now(from_timer=True)
+
+    def _detach_missing_recent(self):
+        """Only a complete, readable inventory can prove this stem absent."""
+        doc = self.doc
+        if not self.is_recent_doc(doc):
+            return False
+        path = doc.path
+        try:
+            mine = Path(path).stem.casefold()
+            if any(c.path.stem.casefold() == mine
+                   for c in self.recent_store.library_snapshot().captures):
+                return False
+        except (OSError, RuntimeError):
+            return False
+        if not self._release_recent_edits(doc):
+            return False
+        doc._recent_retry_path = None
+        doc.path = None
+        self.update_title()
+        return True
 
     def _refresh_welcome_recent(self, *_):
         if hasattr(self, "welcome") and self.state_name == "welcome":
@@ -1434,7 +1478,7 @@ class MainWindow(QMainWindow):
             self.welcome.count_control.hide()
 
     def _open_recent_request(self, path: str) -> None:
-        # The pane scopes this to the actual thumbnail request. A failed
+        # The pane scopes this to a click, Return or menu Open. A failed
         # open, list search or programmatic refresh cannot hand off focus.
         thumbnail = self.recent.opening_thumbnail
         if self.open_recent(path) and thumbnail:
@@ -1470,9 +1514,11 @@ class MainWindow(QMainWindow):
             self.recent.refresh()
             return False
         png = recent.png_for(path)
-        self._bind(doc)
+        if not self._bind(doc):
+            doc.deleteLater()
+            return False
         if not quiet:
-            self.statusBar().showMessage(
+            self._action_status(
                 f"Opened the capture from "
                 f"{recent.time_label(recent.taken_at(png))}", 5000)
         return True
@@ -1490,9 +1536,12 @@ class MainWindow(QMainWindow):
                 return
             self._autosave_timer.start()
 
-    def _show_keep_failed(self, doc, why):
+    def _show_keep_failed(self, doc, why, gen=None):
+        if doc is not self.doc or not shiboken6.isValid(doc):
+            return
         doc._keep_failed = True
-        doc._keep_failed_gen = doc.changes
+        doc._keep_failed_gen = doc.changes if gen is None else gen
+        doc._keep_failed_why = why
         self._failure_status_doc = doc
         self.statusBar().showMessage(AUTOSAVE_FAILED.format(why=why), 10000)
 
@@ -1531,6 +1580,14 @@ class MainWindow(QMainWindow):
         writes when it ends); `end_edit` ends it first (switching, closing).
         True when a write was started."""
         doc = doc or self.doc
+        if doc is self.doc:
+            if end_edit:
+                self.view.cancel_gesture()
+            elif self.view.check_gesture():
+                self._autosave_timer.start()
+                return False
+        if getattr(doc, '_leave_generation', -1) == doc.changes:
+            return False  # this exact step was saved as a copy or discarded
         if not doc.path:
             return False
         if doc.is_editing():
@@ -1548,6 +1605,7 @@ class MainWindow(QMainWindow):
         markers = self._pending_edits.pop(doc, [])
         meta, base = doc.snapshot()
         gen = doc.written = doc.changes
+        doc._last_write_gen = gen
         outcome = doc.last_write = recent.WriteOutcome(markers=tuple(markers))
         self._edit_jobs[(doc, gen, doc.path)] = markers
         self._save_jobs.add((doc, gen, doc.path))
@@ -1559,9 +1617,13 @@ class MainWindow(QMainWindow):
         """A write landed: the document is clean if nothing changed since,
         and its thumbnail shows the edit."""
         key = (doc, gen, path)
+        if key not in self._save_jobs:
+            return  # retired, explicitly saved, or already consumed
         self._save_jobs.discard(key)
         self._edit_jobs.pop(key, None)
-        if shiboken6.isValid(doc) and gen >= getattr(doc, "_keep_failed_gen", -1):
+        if (doc is self.doc and shiboken6.isValid(doc)
+                and gen >= getattr(doc, "_keep_failed_gen", -1)
+                and not getattr(doc.last_write, 'error', None)):
             doc._keep_failed = False
             if (self._failure_status_doc is doc
                     and self.statusBar().currentMessage().startswith(
@@ -1570,6 +1632,18 @@ class MainWindow(QMainWindow):
                 self._failure_status_doc = None
         if (shiboken6.isValid(doc) and doc.path == path and doc.changes == gen
                 and not getattr(getattr(doc, '_recent_source', None), 'conflicted', False)):
+            # An earlier failure can return its hold after this snapshot
+            # was queued. Only the latest successful save covers that hold.
+            # A newer edit still needs its own protection until it lands.
+            if (doc in self._pending_edits
+                    and not any(job[0] is doc for job in self._edit_jobs)):
+                try:
+                    recent.finish_edits(path, self._pending_edits[doc])
+                except OSError as error:
+                    self.statusBar().showMessage(
+                        f"Changes saved. Could not release the Recent edit hold. {error}", 10000)
+                else:
+                    self._pending_edits.pop(doc, None)
             doc.undo_stack.setClean()
         if self.recent_store.owns(path):
             self.recent.refresh_one(path)
@@ -1580,15 +1654,18 @@ class MainWindow(QMainWindow):
     def _autosave_failed(self, doc, gen: int, path: str, why: str) -> None:
         """One sentence; the next change (or switch) tries again."""
         key = (doc, gen, path)
+        if key not in self._save_jobs:
+            return
         self._save_jobs.discard(key)
         markers = self._edit_jobs.pop(key, [])
-        if shiboken6.isValid(doc) and doc.path is not None and doc.path != path:
+        if (doc is not self.doc or not shiboken6.isValid(doc)
+                or doc.path != path):
             # A separate Save As superseded this queued outcome. It must not
             # detach or dirty the newly saved document or reuse Recent holds.
-            try:
-                recent.finish_edits(path, markers, abandon=True)
-            except OSError:
-                pass
+            # Do not release a shared generation's directory handle while a
+            # later snapshot still uses it, even on an out-of-band handoff.
+            self._pending_edits.setdefault(doc, []).extend(markers)
+            self._release_recent_edits(doc)
             return
         conflict = (any(h.state.conflicted for h in markers)
                     or getattr(getattr(doc, '_recent_source', None), 'conflicted', False))
@@ -1598,7 +1675,9 @@ class MainWindow(QMainWindow):
             self._pending_edits.setdefault(doc, []).extend(markers)
         if shiboken6.isValid(doc) and doc.written == gen:
             doc.written = -1
-        self._show_keep_failed(doc, why)
+        if gen == getattr(doc, '_last_write_gen', gen):
+            self._show_keep_failed(doc, why, gen)
+            self._retry_after_filing(doc)
         if self._restart_pending and self._restart_save == key:
             self._restart_pending = False
             self._restart_save = None
@@ -1608,13 +1687,9 @@ class MainWindow(QMainWindow):
         state = getattr(doc, '_recent_source', None)
         if state is not None:
             state.conflicted = True
-        holds = self._pending_edits.pop(doc, [])
-        if state is not None and state.hold is not None:
-            holds.append(state.hold)
-        try:
-            recent.finish_edits(path, holds, abandon=True)
-        except OSError:
-            pass  # keep another entry's protection; never clean through a link
+        if not self._release_recent_edits(doc):
+            self._show_keep_failed(doc, why)
+            return
         doc._recent_retry_path = None
         doc.path = None
         doc.written = -1
@@ -1624,9 +1699,79 @@ class MainWindow(QMainWindow):
             self.update_title()
         self._show_keep_failed(doc, why)
 
+    def _release_recent_edits(self, doc):
+        """Settle workers before releasing ONLY this scene's admitted holds.
+
+        ASSUMES: a worker sets its outcome before signalling. Waiting does not
+        deliver Qt signals, so remove the retired keys as well as the holds.
+        A peer has a separate edit state, marker and handle.
+        """
+        if not recent.writer().waitForDone(5000):
+            self._show_keep_failed(doc, 'the pending write has not finished')
+            return False
+        keys = [key for key in self._edit_jobs if key[0] is doc]
+        holds = list(self._pending_edits.get(doc, []))
+        for key in keys:
+            holds.extend(self._edit_jobs[key])
+        state = getattr(doc, '_recent_source', None)
+        if state is not None and state.hold is not None:
+            holds.append(state.hold)
+        # One hold can be shared by several generations. Abandon it once,
+        # after all those generations stopped using its directory handle.
+        holds = list({id(hold): hold for hold in holds}.values())
+        try:
+            recent.finish_edits(doc.path, holds, abandon=True)
+        except OSError as error:
+            # Cleanup is best effort after settlement: a saved copy or an
+            # explicit Discard already resolved the user's choice. Keep the
+            # handles owned for a later cleanup, but never resurrect jobs.
+            self._pending_edits[doc] = holds
+            self._release_warning = f'Could not release the Recent edit hold: {error}'
+            self.statusBar().showMessage(self._release_warning, 10000)
+        else:
+            self._pending_edits.pop(doc, None)
+        for key in keys:
+            self._edit_jobs.pop(key, None)
+            self._save_jobs.discard(key)
+        if doc.path and self.recent_store.owns(doc.path):
+            # The worker's signal may still be queued when its keys retire.
+            self.recent.refresh_one(doc.path)
+        return True
+
+    def _action_status(self, message, timeout=3000):
+        """Keep a release warning visible alongside the completed action."""
+        warning = getattr(self, '_release_warning', None)
+        if warning:
+            message += f' — {warning}'
+            timeout = max(timeout, 10000)
+            self._release_warning = None
+        self.statusBar().showMessage(message, timeout)
+
+    def _copy_saved(self, doc):
+        """An explicit copy resolves this generation, including queued errors."""
+        if doc is not self.doc:
+            return True
+        # A failure of an older generation does not resolve a new mark still
+        # in the debounce wait. Its own file must still receive that mark.
+        resolved = (not doc.needs_write()
+                    or (getattr(doc, '_keep_failed', False)
+                        and getattr(doc, '_keep_failed_gen', -1) == doc.changes)
+                    or (getattr(doc.last_write, 'error', None) is not None
+                        and getattr(doc, '_last_write_gen', -1) == doc.changes))
+        if not self._release_recent_edits(doc):
+            return False
+        doc.last_write = None
+        doc._keep_failed = False
+        if resolved:
+            doc._leave_generation = doc.changes
+        if self._failure_status_doc is doc:
+            self._failure_status_doc = None
+        return True
+
     def changeEvent(self, event):       # noqa: N802 - Qt's name
         if event.type() == QEvent.ActivationChange and \
                 not self.isActiveWindow():
+            self.view.cancel_gesture()
             self.autosave_now()         # the window lost focus: keep it now
         if event.type() == QEvent.WindowStateChange and getattr(self, "_key_try", None):
             if self.isMinimized():
@@ -1644,10 +1789,7 @@ class MainWindow(QMainWindow):
         files are nowhere is no Recent capture (it asks before it goes)."""
         self.statusBar().showMessage(text, 10000)
         if self.is_recent_doc():
-            if not recent.png_for(self.doc.path).exists() and \
-                    not Path(self.doc.path).exists():
-                self.doc.path = None
-                self.update_title()
+            self._detach_missing_recent()
 
     def _recent_deleted(self, pngs: list) -> None:
         """A capture deleted from the pane: when it is the one on screen,
@@ -1656,14 +1798,9 @@ class MainWindow(QMainWindow):
             return
         mine = Path(self.doc.path).stem.casefold()
         if mine in {Path(p).stem.casefold() for p in pngs}:
-            try:
-                if any(c.path.stem.casefold() == mine
-                       for c in self.recent_store.library_snapshot().captures):
-                    return        # a peer arrival or failed removal still owns its scene
-            except OSError:
-                return            # unknown absence cannot clear the current picture
-            self.doc.path = None
-            self._bind(Document())
+            if self._detach_missing_recent():
+                self.doc._leave_generation = self.doc.changes  # Delete was explicit
+                self._bind(Document())
 
     def _act(self, text: str, slot, shortcuts=(), tip: str | None = None,
              checkable: bool = False, cls=QAction) -> QAction:
@@ -1698,8 +1835,11 @@ class MainWindow(QMainWindow):
             "Save…", self.save, ["Ctrl+S", "Ctrl+Shift+S"],
             "Save a copy of this capture as a picture or an editable file",
             cls=SaveAction)
-        self.a_copy = self._act("Copy image", self.copy_image, "Ctrl+C",
-                                "Copy the picture to the clipboard")
+        # The button, the menu and a click always copy the whole marked
+        # picture. The shortcut can also keep selected objects editable.
+        self.a_copy = self._act("Copy image", self._copy_triggered, "Ctrl+C",
+                                "Copy the whole picture. The shortcut also keeps selected marks editable in Annotshot.",
+                                cls=ShortcutAction)
         self.a_recent_toggle = self._act(
             "Recent", self._toggle_recent, tip="Show or hide Recent captures",
             checkable=True)
@@ -1720,7 +1860,9 @@ class MainWindow(QMainWindow):
         self.tool_actions: dict[Tool, QAction] = {}
         for tool in Tool:
             a = self._act(tool.value, lambda _=False, t=tool: self.view.pick_tool(t),
-                          TOOL_KEYS[tool], checkable=True)
+                          TOOL_KEYS[tool], tip=("Text — click to type or drag to set the width"
+                                                if tool is Tool.TEXT else None),
+                          checkable=True)
             # Tool picks also work from non-text Properties controls. Keep
             # the window shortcut scope; native text fields and the view's
             # live text caret claim ordinary typing via ShortcutOverride.
@@ -1728,6 +1870,14 @@ class MainWindow(QMainWindow):
             self.tool_actions[tool] = a
         self.tool_actions[Tool.SELECT].setChecked(True)
         self.a_dup = self._act("Duplicate", self.duplicate, "Ctrl+D")
+        self.a_copy_marks = self._act(
+            "Copy objects", self.copy_objects,
+            tip="Copy only the selected marks, without the picture underneath")
+        self.a_copy_marks.setProperty("selectionAction", True)
+        self.a_paste = self._act(
+            "Paste", self.paste_objects, "Ctrl+V",
+            "Paste the copied objects into this picture",
+            cls=ShortcutAction)
         self.a_front = self._act("Front", self.bring_to_front, "Ctrl+]",
                                  "Bring to front")
         self.a_back = self._act("Back", self.send_to_back, "Ctrl+[",
@@ -2174,12 +2324,15 @@ class MainWindow(QMainWindow):
         return frame
 
     # -- document binding -------------------------------------------------
-    def _bind(self, doc: Document) -> None:
+    def _bind(self, doc: Document) -> bool:
         """Make `doc` the current document; the window owns it, and the
         replaced one is disconnected and deleted."""
         old = self._bound
-        if old is not None and old is not doc and old.path:
-            self.autosave_now(old, end_edit=True)   # its last edit, kept
+        if old is not None and old is not doc:
+            if (old.path or getattr(old, '_keep_failed', False)) and not self.maybe_discard():
+                return False
+            if not self._release_recent_edits(old):
+                return False
         if old is not None and old is not doc:
             self._flush_auto_copy()
         doc.setParent(self)
@@ -2212,6 +2365,7 @@ class MainWindow(QMainWindow):
         self._doc_changed()
         if self._remembering:
             self.settings.setValue(CURRENT_KEY, doc.path or "")
+        return True
 
     def _editing_changed(self, item) -> None:
         """Point Undo / Redo at the edited text's history, or back at the
@@ -2512,7 +2666,8 @@ class MainWindow(QMainWindow):
             singular, plural = KIND_WORDS[target.KIND]
             kind = KIND_ICONS[target.KIND] if same else "select"
             if not items:
-                text = "New " + ("text" if target.KIND == "text" else plural)
+                text = ("Click to type\nDrag to set width" if target.KIND == "text"
+                        else "New " + plural)
             elif len(items) == 1:
                 text = "This " + singular
             else:
@@ -2575,17 +2730,21 @@ class MainWindow(QMainWindow):
 
     def _selection_actions(self):
         enabled = self.state_name == "editor" and bool(self.doc.selected())
-        for action in (self.a_dup, self.a_front, self.a_back, self.a_delete):
+        for action in (self.a_dup, self.a_front, self.a_back, self.a_delete,
+                       self.a_copy_marks):
             action.setEnabled(enabled)
             self._retip(action)
 
     def menu_actions(self, on_item: bool) -> list:
         """The right-click menu, top to bottom (None = a separator): the
         same actions as the buttons, so the same text, icons and keys."""
+        self._sync_paste()
         actions = [self.a_copy, self.a_save, None]
         if on_item:
-            actions += [self.a_dup, self.a_front, self.a_back, self.a_delete,
-                        None]
+            actions += [self.a_copy_marks, self.a_paste, self.a_dup,
+                        self.a_front, self.a_back, self.a_delete, None]
+        else:
+            actions += [self.a_paste, None]
         return actions + [self.a_clear, self.a_capture, self.a_recent, None,
                           self.a_settings, self.a_help, self.a_feedback,
                           self.a_about, None, self.a_quit]
@@ -2602,6 +2761,8 @@ class MainWindow(QMainWindow):
                 return self.shortcut_names[key]
         if any(k == seq for k in self.a_escape.shortcuts()):
             return self.a_escape.text()
+        if any(k == seq for k in self.a_paste.shortcuts()):
+            return self.a_paste.text()
         if (with_hotkey and skip != "hotkey" and not self.hotkey_off()
                 and self.hotkey_sequence() == seq):
             return HOTKEY_NAME
@@ -2937,7 +3098,10 @@ class MainWindow(QMainWindow):
         """Ordinary capture, including a tray click; never a try receipt."""
         self.end_key_interaction()
         if self._capture is None and not self._capture_pending:
-            if self.isMinimized():
+            # On Cocoa, restoring from the Dock starts an animation that
+            # can put the editor back over the target *after* capture hides
+            # it. Leave it minimized until the capture has finished.
+            if self.isMinimized() and not macos.IS_MAC:
                 self.showNormal()
             self.capture()
 
@@ -3017,8 +3181,10 @@ class MainWindow(QMainWindow):
         """(what it does, its keys now) for every key the user can press:
         the actions with the keys they have now, Deselect, and the capture
         key (no key when it is off or not available here)."""
-        rows = [(name, self.shortcut_actions[key].shortcuts())
+        rows = [("Copy the whole picture and keep selected marks editable in Annotshot" if key == "copy" else name,
+                 self.shortcut_actions[key].shortcuts())
                 for key, name in SHORTCUT_ROWS]
+        rows.insert(4, ("Paste copied marks", self.a_paste.shortcuts()))
         rows.append(("Stop typing, then clear the selection",
                      self.a_escape.shortcuts()))
         state = self.key_state()
@@ -3120,6 +3286,7 @@ class MainWindow(QMainWindow):
             self.undo_group.redo()
 
     def duplicate(self) -> None:
+        self.view.set_tool(Tool.SELECT)
         self.doc.duplicate(self.doc.selected())
 
     def bring_to_front(self) -> None:
@@ -3148,15 +3315,166 @@ class MainWindow(QMainWindow):
         """Clear: the discard question, then a fresh empty document."""
         if self._capture is not None or not self.maybe_discard():
             return
-        self._bind(Document())
-        self.statusBar().showMessage("Picture closed", 3000)
+        doc = Document()
+        if not self._bind(doc):
+            doc.deleteLater()
+            return
+        self._action_status("Picture closed", 3000)
 
     def copy_image(self) -> None:
-        self._copy_picture()
-        self._exported()
-        self.statusBar().showMessage("Copied — paste it anywhere", 2000)
+        """Always the whole marked picture (the button, the menu, a click)."""
+        if self.view.gesture_pending():
+            return
+        if self._copy_picture():
+            self._exported()
+            self._copy_status("Copied — paste it anywhere", 2000)
 
-    def _copy_picture(self, *, automatic=False) -> bool:
+    def _copy_status(self, message, timeout=0):
+        # Protect the notice that is actually visible, rather than silencing
+        # all future copies of a detached document until its next Save.
+        if (self._failure_status_doc is self.doc
+                and getattr(self.doc, '_keep_failed', False)
+                and self.statusBar().currentMessage().startswith(
+                    ("Could not keep your changes to this picture: ",
+                     "Annotshot did not restart: your changes to this picture could not be kept ("))):
+            return
+        self.statusBar().showMessage(message, timeout)
+
+    def _copy_triggered(self) -> None:
+        """A click copies the picture. The key can also include editable marks."""
+        if self.a_copy.by_key:
+            self.copy_selection_or_image()
+        else:
+            self.copy_image()
+
+    def _gesture_live(self) -> bool:
+        v = self.view
+        return (v._press is not None or v._handle_drag is not None
+                or v._before is not None
+                or bool(QGuiApplication.mouseButtons() & Qt.LeftButton))
+
+    def _text_field_edit(self, op: str) -> bool:
+        """A key that reached the window while a text editor (the live text
+        box or a field) is focused belongs to that editor: normally its
+        ShortcutOverride already kept it; this is the seam for the paths
+        that do not (a menu command, a platform menu bar)."""
+        item = self.doc.editing_item
+        if item is not None and item.editor.hasFocus():
+            cursor = item.editor.textCursor()
+            if op == "copy":
+                if cursor.hasSelection():
+                    QApplication.clipboard().setText(
+                        cursor.selectedText().replace("\u2029", "\n"))
+            else:
+                mime = QApplication.clipboard().mimeData()
+                if mime is not None and mime.hasText():
+                    cursor.insertText(mime.text())
+                    item.editor.setTextCursor(cursor)
+            return True
+        field = QApplication.focusWidget()
+        if isinstance(field, QAbstractSpinBox):
+            field = field.lineEdit()
+        elif isinstance(field, QComboBox):
+            field = field.lineEdit() if field.isEditable() else None
+        if isinstance(field, (QLineEdit, QTextEdit, QPlainTextEdit)):
+            getattr(field, op)()
+            return True
+        return False
+
+    def copy_selection_or_image(self) -> None:
+        """Outside text fields, other apps always receive the whole picture."""
+        if self._text_field_edit("copy"):
+            return
+        # A drawing tool highlights the last mark automatically. Only a
+        # deliberate selection should become the next editable paste.
+        if self.view.tool is Tool.SELECT and self.doc.selected():
+            if self._gesture_live():
+                return
+            self.doc.end_text_edit()
+            try:
+                marks = aclip.prepare(self.doc.selected(), self.doc.ident)
+            except aclip.CopyRefused as why:
+                self._copy_status(str(why), 4000)
+                return
+            if self._copy_picture(objects=marks):
+                self._sync_paste()
+                self._copy_status(
+                    f"Copied whole picture · Paste in Annotshot adds {self._objects_words(marks.count)}",
+                    3500)
+        else:
+            self.copy_image()
+
+    @staticmethod
+    def _objects_words(count: int) -> str:
+        return f"{count} object" + ("" if count == 1 else "s")
+
+    def copy_objects(self) -> bool:
+        """Copy the selected objects (never the picture under them). This is
+        not an export: the save/discard decision is unchanged."""
+        if self._gesture_live():
+            return False
+        self.doc.end_text_edit()
+        items = self.doc.selected()
+        if not items:
+            return False
+        try:
+            count = aclip.copy_objects(items, self.doc.ident)
+        except aclip.CopyRefused as why:
+            self._copy_status(str(why), 4000)
+            return False
+        # The picture on the clipboard (if any) is gone; no refresh may
+        # bring it back over the objects.
+        self._auto_copy_timer.stop()
+        self._sync_paste()
+        paste = key_words(QKeySequence(QKeySequence.Paste))
+        self._copy_status(
+            f"Copied {self._objects_words(count)} — {paste} to paste", 3000)
+        return True
+
+    def paste_objects(self) -> bool:
+        """Paste objects copied by this app: independent, editable, ONE undo
+        step. Anything else on the clipboard is ignored (no image import)."""
+        if self.a_paste.by_key and self._text_field_edit("paste"):
+            return False
+        if self.state_name != "editor" or self._gesture_live():
+            return False
+        snapshot = aclip.current()
+        if snapshot is None:
+            self.statusBar().showMessage(
+                "Nothing to paste — copy objects in Annotshot first", 3000)
+            self._sync_paste()
+            return False
+        doc = self.doc
+        steps = doc.paste_steps.get(snapshot.token, 0)
+        step = steps + (1 if snapshot.source == doc.ident else 0)
+        view = self.view
+        seen = view.mapToScene(view.viewport().rect()).boundingRect()
+        try:
+            items = doc.paste_items(snapshot.entries(), step=step, visible=seen)
+        except aclip.BadSnapshot:
+            aclip.forget()
+            self.statusBar().showMessage("Nothing to paste", 3000)
+            self._sync_paste()
+            return False
+        view.set_tool(Tool.SELECT)  # immediately drag the pasted selection
+        doc.paste_steps = {snapshot.token: steps + 1}
+        # A paste is an edit, even after Copy objects or in a different
+        # document. Publish the full result before the user can switch apps.
+        # Keep the same editable selection for subsequent pastes.
+        message = f"Pasted {self._objects_words(len(items))}"
+        if self.quick_copy() and self._copy_picture(automatic=True, objects=snapshot):
+            message += " · Copied the whole picture"
+        self._copy_status(message, 3000)
+        return True
+
+    def _sync_paste(self, *_) -> None:
+        """Paste is available while our copied objects are on the clipboard."""
+        action = getattr(self, "a_paste", None)
+        if action is not None:
+            action.setEnabled(getattr(self, "state_name", "") == "editor"
+                              and aclip.current() is not None)
+
+    def _copy_picture(self, *, automatic=False, capture=False, objects=None) -> bool:
         """The existing image payload, plus an opaque per-document marker."""
         global _last_clipboard_copy
         self._auto_copy_timer.stop()
@@ -3180,8 +3498,20 @@ class MainWindow(QMainWindow):
         mime.setImageData(clipboard_picture)  # same image data as QClipboard.setImage
         mime.setData(CLIPBOARD_PICTURE_FORMAT, doc._clipboard_token)
         # Rendering can take time. A copy made elsewhere DURING that work wins.
-        if automatic and (not self.quick_copy() or not self._clipboard_still_ours()):
-            return False
+        if automatic:
+            if not self.quick_copy() or self.doc is not doc:
+                return False
+            if objects is not None:
+                if aclip.current() is not objects:
+                    return False
+            elif not self._clipboard_still_ours():
+                return False
+        if objects is not None:
+            aclip.attach(mime, pixels, objects)
+        elif automatic or capture:
+            # Keep editable paste available across captures. Other apps
+            # receive the latest whole picture as usual.
+            aclip.carry_forward(mime, pixels)
         doc._clipboard_changes = doc.changes
         doc._clipboard_image = pixels
         _last_clipboard_copy = (doc._clipboard_token, pixels)
@@ -3206,9 +3536,7 @@ class MainWindow(QMainWindow):
         # ASSUMES: another program replacing an image doesn't forge our
         # random per-picture token AND its previous image. A copied token
         # with different pixels is insufficient; image equality alone too.
-        picture = mime.imageData()
-        return (isinstance(picture, QImage)
-                and picture.convertToFormat(QImage.Format_RGBA8888) == doc._clipboard_image)
+        return aclip.same_pixels(mime.imageData(), doc._clipboard_image)
 
     def _schedule_auto_copy(self, *_):
         if self.quick_copy() and self._clipboard_still_ours():
@@ -3216,29 +3544,31 @@ class MainWindow(QMainWindow):
 
     def _auto_copy_tick(self):
         v = self.view
-        if (self.doc.is_editing() or v._press is not None
-                or v._handle_drag is not None or v._before is not None):
+        if self.doc.is_editing() or v.check_gesture():
             self._auto_copy_timer.start()
             return
         self._auto_copy_if_ours()
 
     def _flush_auto_copy(self):
-        if not self._auto_copy_timer.isActive():
-            return
+        self.view.cancel_gesture()
+        # A reopened text box has no undo entry until typing ends, so
+        # neither the timer nor the change counter can tell us to flush.
+        # Finish the edit before checking the generation. This also keeps
+        # the caret and selection out of the image and commits it for Recent.
+        if self.doc.is_editing() and self.quick_copy() and self._clipboard_still_ours():
+            self.doc.end_text_edit()
         self._auto_copy_timer.stop()
         self._auto_copy_if_ours()
 
     def _auto_copy_if_ours(self):
-        if (not self.quick_copy() or not self._clipboard_still_ours()
-                or self.doc.changes == getattr(self.doc, "_clipboard_changes", None)):
+        if (self.view.gesture_pending()
+                or self.doc.changes == getattr(self.doc, "_clipboard_changes", None)
+                or not self.quick_copy() or not self._clipboard_still_ours()):
             return
         if not self._copy_picture(automatic=True):
             return
-        # Copying still refreshes the picture, but cannot hide a failed save.
-        if getattr(self.doc, "_keep_failed", False):
-            return
         # An automatic refresh never changes the save/discard decision.
-        self.statusBar().showMessage(
+        self._copy_status(
             f"Copied with your marks — {key_words(QKeySequence(QKeySequence.Paste))} to paste")
 
     def _copy_on_inactive(self, state):
@@ -3330,6 +3660,10 @@ class MainWindow(QMainWindow):
         candidates = self.recent_store.source_entries()
         for reserved in recent._RESERVED:
             candidates.extend((recent.png_for(reserved), recent.editable_for(reserved)))
+        return any(self._same_file(path, candidate) for candidate in candidates)
+
+    def _open_destination(self, path: str) -> bool:
+        candidates = []
         if self.doc.path:
             # The shown document may live outside Recent. Protect its own
             # spelling, resolved identity, and both PNG/editable companions.
@@ -3351,10 +3685,8 @@ class MainWindow(QMainWindow):
             try:
                 self.recent_store.source_entries()  # refuse a linked/unreadable root
             except (OSError, RuntimeError) as error:
-                # Do not read this source. Let the picker name the refused
-                # destination in R22's warning and re-offer the same proposal.
-                return self._save_dialog(self.doc, source=Path(path),
-                                         source_error=error)
+                self._warn(f"Could not read Recent: {error}")
+                return False
             if not png.exists() and not editable.exists() and \
                     str(png) not in recent._RESERVED:
                 raise OSError(f"{png.name}: the capture is no longer in Recent")
@@ -3400,8 +3732,7 @@ class MainWindow(QMainWindow):
             if doc is not None:
                 doc.deleteLater()
 
-    def _save_dialog(self, doc: Document, source: Path | None = None,
-                     source_error: Exception | None = None) -> bool:
+    def _save_dialog(self, doc: Document, source: Path | None = None) -> bool:
         """Both Save entry points use the same filters, folder and writers."""
         types = {t[0]: t for t in SAVE_TYPES}
         last = self.settings.value("last_filter/save", "", type=str)
@@ -3429,15 +3760,23 @@ class MainWindow(QMainWindow):
             name_filter, exts, fmt = types.get(chosen, preset)
             typed, path = path, typed_path_for(path, exts)
             problem = None
+            if source is not None:
+                try:
+                    # A source lost while the native picker was open is a
+                    # single Recent failure, not a bad destination to re-offer.
+                    kept = self._kept_destination(path)
+                except (OSError, RuntimeError) as error:
+                    self._warn(f"Could not read Recent: {error}")
+                    return False
             try:
-                if source_error is not None:
-                    raise source_error
-                self.recent_store.source_entries()  # also guard editor Save As
                 if self.recent_store.contains_destination(path):
                     problem = ("Recent is where Annotshot keeps captures, and it "
                                "removes older ones. Choose another folder for this copy.")
-                elif source is not None and self._kept_destination(path):
+                elif source is not None and kept:
                     problem = "That file belongs to Recent. Choose another name or folder."
+                elif source is not None and self._open_destination(path):
+                    problem = ("That file is the picture you have open. "
+                               "Choose another name or folder.")
             except (OSError, RuntimeError) as e:
                 problem = f"Could not write {path}: {e}"
             if problem is None:
@@ -3476,6 +3815,9 @@ class MainWindow(QMainWindow):
                       doc: Document | None = None) -> bool:
         """The rendered picture with every edit (white under JPEG / BMP)."""
         doc = self.doc if doc is None else doc
+        if doc is self.doc and not recent.writer().waitForDone(5000):
+            self._warn('Could not save: the pending write has not finished')
+            return False
         img = doc.render_image()
         if fmt in NO_ALPHA_FORMATS:
             img = flatten_on_white(img)
@@ -3491,16 +3833,20 @@ class MainWindow(QMainWindow):
         except OSError as e:
             self._warn(f"Could not write {path}: {e}")
             return False
-        doc._keep_failed = False
         if doc is self.doc:
+            if not self._copy_saved(doc):
+                return False
             self._exported()
-        self.statusBar().showMessage(f"Saved {Path(path).name}", 3000)
+        self._action_status(f"Saved {Path(path).name}", 3000)
         return True
 
     def _save_office(self, path: str, fmt: str,
                      doc: Document | None = None) -> bool:
         """The picture in a Word document or on a PowerPoint slide."""
         doc = self.doc if doc is None else doc
+        if doc is self.doc and not recent.writer().waitForDone(5000):
+            self._warn('Could not save: the pending write has not finished')
+            return False
         try:
             export(fmt, doc.render_image(), path)
         except ModuleNotFoundError as e:
@@ -3523,10 +3869,11 @@ class MainWindow(QMainWindow):
             # their own kinds (zip, XML) as well as OSError
             self._warn(f"Could not save {Path(path).name}:\n{e}")
             return False
-        doc._keep_failed = False
         if doc is self.doc:
+            if not self._copy_saved(doc):
+                return False
             self._exported()
-        self.statusBar().showMessage(f"Saved {Path(path).name}", 3000)
+        self._action_status(f"Saved {Path(path).name}", 3000)
         return True
 
     def _save_editable(self, path: str,
@@ -3536,6 +3883,10 @@ class MainWindow(QMainWindow):
         one that keeps itself; its own file is simply written now. A
         document with no file at all takes this one as its file."""
         doc = self.doc if doc is None else doc
+        own = bool(doc.path) and self._same_file(path, doc.path)
+        if self.recent_store.owns(path) and (doc is not self.doc or not own):
+            self._warn('Recent is where Annotshot keeps captures. Choose another folder for this copy.')
+            return False
         if doc is not self.doc:
             try:
                 doc.write(path)
@@ -3545,14 +3896,13 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Saved {Path(path).name}", 3000)
             return True
         doc.end_text_edit()
-        own = self.doc.path and os.path.normcase(os.path.abspath(path)) == \
-            os.path.normcase(os.path.abspath(self.doc.path))
         try:
+            self._autosave_timer.stop()
+            if not recent.writer().waitForDone(5000):
+                raise OSError('the pending write has not finished')
             if self.doc.path and not own:
                 self.doc.write(path)
             else:
-                self._autosave_timer.stop()
-                recent.writer().waitForDone()   # never two writers of a file
                 if self.is_recent_doc():
                     if not self._protect_recent_edit(self.doc):
                         return False
@@ -3572,10 +3922,11 @@ class MainWindow(QMainWindow):
                 self._detach_recent_conflict(self.doc, path, str(e))
             self._warn(f"Could not save the editable file:\n{e}")
             return False
-        doc._keep_failed = False
+        if not self._copy_saved(doc):
+            return False
         self._remember("project", path)
         self.update_title()
-        self.statusBar().showMessage(f"Saved {Path(path).name}", 3000)
+        self._action_status(f"Saved {Path(path).name}", 3000)
         return True
 
     def open_project(self) -> None:
@@ -3643,7 +3994,9 @@ class MainWindow(QMainWindow):
         except Exception as e:          # never a bare traceback from Open
             self._warn(open_warning(path, e))
             return False
-        self._bind(doc)
+        if not self._bind(doc):
+            doc.deleteLater()
+            return False
         self._remember("project", path)
         if caught:
             self.statusBar().showMessage(
@@ -3657,12 +4010,37 @@ class MainWindow(QMainWindow):
         document with no file at all (Keep recent off, or the start-up
         page drawn on) asks, and only when the current step is neither
         saved nor exported."""
+        self.view.cancel_gesture()
         self.doc.end_text_edit()
+        doc = self.doc
+        if getattr(doc, '_leave_generation', -1) == doc.changes:
+            return True
         if self.doc.path:
             self.autosave_now()
+        if not recent.writer().waitForDone(5000):
+            self._show_keep_failed(doc, 'the pending write has not finished')
+            return False
+        # ASSUMES: the last worker has finished, even if its failure signal
+        # is still queued. A delivered failure may have queued one retry above.
+        why = getattr(doc.last_write, 'error', None)
+        if why is None and getattr(doc, '_keep_failed', False):
+            why = getattr(doc, '_keep_failed_why', 'the changes remain unsaved')
+            if doc.path and doc.last_write is not None and doc.last_write.error is None:
+                why = None  # a successful retry supersedes the displayed failure
+        if why is not None:
+            answer = self._ask_failed_write(why)
+            if answer == 'cancel' or (answer == 'save' and not self.save_as()):
+                return False
+            if not self._release_recent_edits(doc):
+                return False
+            doc._leave_generation = doc.changes
+            return True
+        if doc.path:
+            doc._leave_generation = doc.changes
             return True
         if not self.doc.undo_stack.needs_save():
             return True
+        self._focus_save_question()
         answer = QMessageBox.question(
             self, "Annotshot", "Save your changes to this project first?",
             QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
@@ -3670,7 +4048,25 @@ class MainWindow(QMainWindow):
         if answer == QMessageBox.Save:
             return (self._save_editable(self.doc.path) if self.doc.path
                     else self.save_as())
-        return answer == QMessageBox.Discard
+        if answer == QMessageBox.Discard:
+            doc._leave_generation = doc.changes
+            return True
+        return False
+
+    def _focus_save_question(self):
+        # A global shortcut can ask while a different Mac app is active.
+        # Focus the question once its modal loop starts. Restoring the
+        # editor here can put it over the user's next capture.
+        if QGuiApplication.platformName() != "cocoa":
+            return
+
+        def focus():
+            box = QApplication.activeModalWidget()
+            if isinstance(box, QMessageBox) and box.parentWidget() is self:
+                box.raise_()
+                box.activateWindow()
+
+        QTimer.singleShot(0, self, focus)
 
     def _failed_write_box(self, why: str) -> QMessageBox:
         box = QMessageBox(QMessageBox.Warning, "Annotshot", "",
@@ -3687,6 +4083,7 @@ class MainWindow(QMainWindow):
         """Show the box; "save", "discard" or "cancel" by the ROLE of the
         button pressed (Escape and the box's own close button: "cancel")."""
         box = self._failed_write_box(why)
+        self._focus_save_question()
         box.exec()
         clicked = box.clickedButton()
         role = box.buttonRole(clicked) if clicked is not None else None
@@ -3706,16 +4103,9 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         self._flush_auto_copy()
-        recent.writer().waitForDone()   # every edit on disk first
-        # ASSUMES: waitForDone() has returned, so this document's last write
-        # has ended and its outcome is set; its queued signal may not have
-        # been delivered yet.
-        outcome = self.doc.last_write
-        if outcome is not None and outcome.error is not None:
-            answer = self._ask_failed_write(outcome.error)
-            if answer == "cancel" or (answer == "save" and not self.save_as()):
-                event.ignore()
-                return
+        if not self._release_recent_edits(self.doc):
+            event.ignore()
+            return
         self._save_editor_geometry()
         self._leave_first_welcome()
         self.recent.cancel_find()
@@ -3724,6 +4114,10 @@ class MainWindow(QMainWindow):
             self._bind(Document())
             if self.tray is not None:
                 self.tray.notify_hidden()
+            event.ignore()
+            return
+        if not self.recent.shutdown_find():
+            self.statusBar().showMessage('Find is still stopping. Please try Quit again.', 10000)
             event.ignore()
             return
         self.settings.setValue(CURRENT_KEY, self.doc.path or "")
@@ -3790,10 +4184,15 @@ class MainWindow(QMainWindow):
         if self._capture is not None or self._capture_pending:
             return
         if not self._may_record_screen() or not self.maybe_discard():
+            if macos.IS_MAC and self.isMinimized():
+                self._show_again()
             return
         self._capture_was_visible = self.isVisible()
         self._capture_pending = True
-        self.hide()
+        # Hiding an already miniaturized Cocoa window can leave it stuck
+        # in the Dock when the welcome page changes to the editor.
+        if not (macos.IS_MAC and self.isMinimized()):
+            self.hide()
         QTimer.singleShot(CAPTURE_DELAY_MS, lambda: self._start_capture(mode))
 
     def _start_capture(self, mode=None) -> None:
@@ -3829,22 +4228,41 @@ class MainWindow(QMainWindow):
                 doc._recent_source = recent.capture_source(png)
             except OSError as error:
                 filing_error = str(error)
-        self._bind(doc)
-        self._show_again()
+                if png is not None:
+                    self.recent_store.release(png)
+                png = None
+                doc.path = None
+                doc._recent_retry_path = None
+        if not self._bind(doc):
+            if png is not None:
+                self.recent_store.release(png)
+            doc.deleteLater()
+            self._show_again()
+            reason = self.statusBar().currentMessage()
+            self.statusBar().showMessage(
+                f"{reason} The new screenshot was not kept. Please capture again.".strip(), 10000)
+            return
+        # A second minimize cannot cancel a Dock restore animation already
+        # in flight. Keep a quick capture in the Dock throughout.
+        stay_minimized = (macos.IS_MAC and self.isMinimized()
+                          and self._capture_was_visible
+                          and self.quick_copy() and self.quick_minimize())
+        if not stay_minimized:
+            self._show_again()
         self.fit_to_picture()
         if png is not None:             # never waits on the disk
             self.recent.file_capture(result.image, path=png, keep=count)
         size = f"{result.image.width()} × {result.image.height()}"
         if self.quick_copy():           # quick capture: straight out
-            self._copy_picture()
+            self._copy_picture(capture=True)
             self._exported()
-            self.statusBar().showMessage(f"Copied {size} — {key_words(QKeySequence(QKeySequence.Paste))} to paste")
+            self._action_status(f"Copied {size} — {key_words(QKeySequence(QKeySequence.Paste))} to paste")
             if self.quick_minimize() and self._capture_was_visible:
                 self.showMinimized()
             if filing_error:
                 self._filing_failed("Could not keep the capture in Recent captures: " + filing_error)
             return
-        self.statusBar().showMessage(
+        self._action_status(
             f"Captured {size}" + (f" — {result.title}" if result.title else ""),
             5000)
         if filing_error:
@@ -4050,6 +4468,9 @@ class MainWindow(QMainWindow):
                                    *macos.permission_relaunch_command()])
 
     def _show_again(self) -> None:
-        self.show()
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
         self.raise_()
         self.activateWindow()

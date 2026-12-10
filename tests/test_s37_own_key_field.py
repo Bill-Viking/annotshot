@@ -368,7 +368,7 @@ def test_F15(rig, case, seq):
     s33.visit(rig,w,action)
 
 
-@pytest.mark.parametrize('seq', ['Alt+J','Ctrl+C','Ctrl+Z','Return','Enter','Space','Backspace','Delete','Ctrl+Backspace','Left','Home','End','PgUp','PgDown','Ins','Print','F8','Ctrl+V','Ctrl+A','Ctrl+Z','Shift+!','Ctrl++','Alt+Num+1','Volume Up'])
+@pytest.mark.parametrize('seq', ['Alt+J','Ctrl+C','Ctrl+Z','Return','Enter','Space','Backspace','Delete','Ctrl+Backspace','Ctrl+Delete','Left','Home','End','PgUp','PgDown','Ins','Print','F8','Ctrl+V','Ctrl+A','Ctrl+Z','Shift+!','Ctrl++','Alt+Num+1','Volume Up'])
 def test_F16(rig, case, seq):
     w=s33.setup(rig,case)
     def action(page):
@@ -377,14 +377,18 @@ def test_F16(rig, case, seq):
         rig.monkeypatch.setattr(f,'settleChord',lambda saved,taken,**kw:(replies.append((QKeySequence(saved),taken)),settle(saved,taken,**kw))[1])
         combo=QKeySequence(seq)[0]; edge(f,combo.key(),combo.keyboardModifiers())
         assert QApplication.focusWidget() is f
-        normalized=QKeySequence(QKeyCombination(combo.keyboardModifiers() & ~Qt.KeypadModifier,combo.key()))
-        accepted=seq not in ('Ctrl+Z','Delete')
+        # Round G: the bare editing keys complete a clear choice. Their
+        # modified spellings remain ordinary candidate chords.
+        clearing=seq in ('Backspace','Delete')
+        normalized=QKeySequence() if clearing else QKeySequence(QKeyCombination(combo.keyboardModifiers() & ~Qt.KeypadModifier,combo.key()))
+        owners={'Ctrl+Z':'Undo','Ctrl+V':'Paste'}
+        accepted=seq not in owners
         q=normalized if accepted else QKeySequence('Ctrl+C')
-        assert chords==[QKeySequence(seq)] and calls['set_shortcut']==[(('copy',normalized),{})]
+        assert chords==([] if clearing else [QKeySequence(seq)]) and calls['set_shortcut']==[(('copy',normalized),{})]
         assert replies==[(q,accepted)] and f.keySequence()==w.a_copy.shortcut()==q
         shown(f,rig.words(q)); assert all(p[4]==accepted for p in f._paint_parts)
         if not accepted:
-            owner='Undo' if seq=='Ctrl+Z' else 'Delete'
+            owner=owners[seq]
             assert page.message.text()==rig.words(normalized)+' is already used by '+owner+'.'
             assert not writes and s33.bytes_(w)==before[0] and tuple(rig.backend.calls)==before[1]
         else:
@@ -393,7 +397,7 @@ def test_F16(rig, case, seq):
         after=invariant(rig,w,page); counts=len(writes)
         up(f,combo.key(),combo.keyboardModifiers()); shown(f,rig.words(q))
         assert QApplication.focusWidget() is f
-        assert not f._paint_parts[-1][4]
+        assert not any(p[4] for p in f._paint_parts[-1:])
         flags=combo.keyboardModifiers() & ~Qt.KeypadModifier
         for flag,key in PAIRS:
             if flags & flag:

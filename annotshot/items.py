@@ -16,7 +16,8 @@ import math
 from PySide6.QtCore import QLineF, QPointF, QRectF, Qt
 from PySide6.QtGui import (QColor, QFont, QPainter, QPainterPath,
                            QPainterPathStroker, QPen, QPolygonF,
-                           QTextBlockFormat, QTextCursor, QTextOption, QTransform)
+                           QTextBlockFormat, QTextCursor, QTextOption,
+                           QTransform)
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsTextItem
 
 from . import theme, typefaces
@@ -335,6 +336,14 @@ class BaseItem(QGraphicsItem):
         if self.SHOW_FRAME:
             p.setPen(QPen(theme.color("select"), 0, Qt.DashLine))
             p.drawRect(self.rect)
+        # While drawing, show which mark the controls affect without
+        # advertising resize handles that only work after choosing Select.
+        if not getattr(self.scene(), "show_handles", True):
+            if not self.SHOW_FRAME:
+                p.setPen(QPen(theme.color("select"), 0, Qt.DashLine))
+                p.drawRect(self.body_shape().boundingRect())
+            p.restore()
+            return
         p.setPen(QPen(theme.color("select"), 0))
         p.setBrush(theme.color("handle-fill"))
         for r in self.handle_rects():
@@ -387,7 +396,9 @@ class _TextEditor(QGraphicsTextItem):
         # A color dialog or a window switch is not the end of an edit.
         if event.reason() not in (Qt.ActiveWindowFocusReason,
                                   Qt.PopupFocusReason):
-            self.box.end_edit()
+            # Focus moving to a Properties control ends the edit but is not a
+            # decision to discard: a blank new box stays for that control.
+            self.box.end_edit(keep_blank=True)
 
 
 class TextBoxItem(BaseItem):
@@ -410,6 +421,10 @@ class TextBoxItem(BaseItem):
         super().__init__()
         self._editing = False
         self._edit_geom: tuple | None = None
+        # Set by the view for a text box it has just placed and opened for
+        # typing: the undo index right after its Add step. If typing ends with
+        # nothing typed and nothing else done, the placement is taken back.
+        self.discard_blank_at: int | None = None
         self.rect = QRectF(0, 0, 300, 44)
         self.editor = _TextEditor(self)
         self.editor.document().contentsChanged.connect(self._autofit)
@@ -529,10 +544,11 @@ class TextBoxItem(BaseItem):
         if sc is not None and hasattr(sc, "editing_item"):
             sc.editing_item = self
 
-    def end_edit(self, push: bool = True) -> None:
+    def end_edit(self, push: bool = True, keep_blank: bool = False) -> None:
         """Leave edit mode; push ONE undoable text change if it changed
         (push=False keeps the text without an undo step -- used from inside
-        an undo command, where pushing would corrupt the stack)."""
+        an undo command, where pushing would corrupt the stack). A text box
+        just placed and left blank is taken back, unless keep_blank."""
         if not self._editing:
             return
         self._editing = False
@@ -549,6 +565,10 @@ class TextBoxItem(BaseItem):
         if sc is not None and getattr(sc, "editing_item", None) is self:
             sc.editing_item = None
         new = ed.toPlainText()
+        pending, self.discard_blank_at = self.discard_blank_at, None
+        if (push and not keep_blank and pending is not None and not new
+                and sc is not None and sc.discard_empty_placement(self, pending)):
+            return
         if new != self.props["text"]:
             if push and sc is not None and hasattr(sc, "commit_text_edit"):
                 sc.commit_text_edit(self, new, self._edit_geom)

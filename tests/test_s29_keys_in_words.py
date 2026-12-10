@@ -210,7 +210,8 @@ def test_tooltip(window):
 def test_help_shortcuts(window):
     window.apply_hotkey()
     text = shortcuts_markdown(window.shortcut_rows())
-    assert "| Command+C | Copy image |" in text
+    assert "| Command+C | Copy the whole picture and keep selected marks editable in Annotshot |" in text
+    assert "| Command+V | Paste copied marks |" in text
     assert "| Control+Command+Space | Capture from anywhere |" in text
     assert "Forward Delete" in text and "Escape" in text
     no_key_glyphs(text)

@@ -13,7 +13,7 @@ import pytest
 from PySide6.QtCore import QDateTime, Qt
 
 from annotshot import recent
-from test_s54_stage3_count import w, settle, bounded_line
+from test_s54_stage3_count import w, settle, bounded_line, overwrite_existing
 from test_s3b2 import picture
 
 
@@ -363,7 +363,7 @@ def test_windows_uncertain_or_busy_never_authorizes_expiry(w, win, fault):
     elif fault == 'unrecorded':
         (store.folder / recent._receipt_name(old)).unlink()
     elif fault == 'receipt':
-        (store.folder / recent._receipt_name(old)).write_bytes(b'bad receipt')
+        overwrite_existing(store.folder / recent._receipt_name(old), b'bad receipt')
     else:
         def deny(event, target):
             if event == 'names' and target == store.folder:

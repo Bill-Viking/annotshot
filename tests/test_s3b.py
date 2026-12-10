@@ -73,7 +73,7 @@ def test_a_callout_is_drawn_by_drag_and_starts_typing(window):
     c.editor.textCursor().insertText("Look here")
     window.escape()
     assert c.props["text"] == "Look here" and not c.is_editing
-    assert view.tool is Tool.SELECT
+    assert view.tool is Tool.CALLOUT
 
 
 def test_a_plain_click_places_a_ready_sized_callout(window):
@@ -248,10 +248,10 @@ def labels_of(widget):
     return [lab.text() for lab in widget.findChildren(QLabel) if lab.text()]
 
 
-def test_about_shows_when_this_build_was_made(window, monkeypatch):
+def test_about_shows_when_this_build_was_made(window, monkeypatch, tmp_path):
     """Two builds of one version number are told apart by the build line:
-    the newest file of the package from source, the program file when
-    packaged; with unreadable dates the line is left out, never guessed."""
+    the newest file of the package from source, the embedded instant when
+    packaged; with no stamp the line is left out, never guessed."""
     import os
     import re
     import sys
@@ -266,13 +266,22 @@ def test_about_shows_when_this_build_was_made(window, monkeypatch):
     assert re.fullmatch(r"\w{3} \d{2} \w{3} \d{4}, \d{2}:\d{2}", stamp)
     line = about.about_widget().findChild(QLabel, "aboutBuild")
     assert line is not None and line.text() == f"Build: {stamp}"
-    # packaged: the program file's own date
+    # packaged: the stamp's instant, independent of the program file's date
+    epoch = 1796076000
+    bundled_stamp = tmp_path / "annotshot-build.txt"
+    bundled_stamp.write_text(f"{epoch}\n", encoding="ascii")
+    program = tmp_path / "Annotshot.exe"
+    program.write_bytes(b"program")
+    os.utime(program, (epoch + 86400, epoch + 86400))
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    monkeypatch.setattr(sys, "executable", about.__file__)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    monkeypatch.setattr(sys, "executable", str(program))
     assert about.build_stamp() == time.strftime(
-        "%a %d %b %Y, %H:%M", time.localtime(os.stat(about.__file__).st_mtime))
-    # the opposite case: dates that cannot be read
-    monkeypatch.setattr(sys, "executable", str(Path(about.__file__).parent / "no-such-file"))
+        "%a %d %b %Y, %H:%M", time.localtime(epoch))
+    line = about.about_widget().findChild(QLabel, "aboutBuild")
+    assert line is not None and line.text() == f"Build: {about.build_stamp()}"
+    # the opposite case: no build stamp in the bundle
+    bundled_stamp.unlink()
     assert about.build_stamp() == ""
     assert about.about_widget().findChild(QLabel, "aboutBuild") is None
 
@@ -284,7 +293,7 @@ def test_about_says_what_who_where_and_the_licence(window):
     from PySide6.QtWidgets import QLabel, QPushButton
     w = about_widget()
     texts = labels_of(w)
-    assert f"Annotshot {__version__}" in texts and __version__ == "0.4.5"
+    assert f"Annotshot {__version__}" in texts and __version__ == "0.4.6"
     assert ABOUT_LINE in texts and PUBLISHER == "Bill Moldestad"
     assert PUBLISHER in texts and "MIT licence" in texts
     assert PROJECT_URL == "https://github.com/Bill-Viking/annotshot"
@@ -369,7 +378,7 @@ def test_help_shows_the_manual_with_the_live_keys_at_the_top(window, no_show):
     from annotshot.keywords import key_words
     k = key_words(QKeySequence("Ctrl+K"))
     md = shortcuts_markdown(window.shortcut_rows())
-    assert f"| {_cell(k)} | Copy image |" in md      # the user's key now
+    assert f"| {_cell(k)} | Copy the whole picture and keep selected marks editable in Annotshot |" in md
     assert k in yours and "Copy image" in yours
     assert "Callout" in yours and "no key" in yours    # a tool without one
     assert "Capture from anywhere" in yours
@@ -582,7 +591,7 @@ def test_help_links_exact_policy_route_fragment_and_near_match(qapp, tmp_path, m
     for href in hrefs:
         click_browser_link(h.browser, href, qapp)
     assert internal == [True]
-    assert opened == hrefs[1:3]
+    assert opened == [help.PRIVACY_URL + "?near=1"]
     h.close()
 
 

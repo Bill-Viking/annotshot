@@ -255,7 +255,7 @@ def test_the_menu_on_an_item_lists_the_item_actions(window):
     r, on_item = with_rect(window)
     assert not r.isSelected()
     menu = window.view.context_menu_at(on_item)
-    assert menu_texts(menu) == ["Copy image", "Save…", "|", "Duplicate",
+    assert menu_texts(menu) == ["Copy image", "Save…", "|", "Copy objects", "Paste", "Duplicate",
                                 "Front", "Back", "Delete", "|", "Close picture",
                                 "Capture", "Recent captures", "|", "Settings…", "Help",
                                 "Send feedback…", "About Annotshot…", "|", "Quit Annotshot"]
@@ -268,7 +268,7 @@ def test_the_menu_on_empty_canvas_has_no_item_actions(window):
     r, _ = with_rect(window)
     empty = window.view.mapFromScene(QPointF(600, 340))
     menu = window.view.context_menu_at(empty)
-    assert menu_texts(menu) == ["Copy image", "Save…", "|", "Close picture",
+    assert menu_texts(menu) == ["Copy image", "Save…", "|", "Paste", "|", "Close picture",
                                 "Capture", "Recent captures", "|", "Settings…", "Help",
                                 "Send feedback…", "About Annotshot…", "|", "Quit Annotshot"]
     menu.deleteLater()
@@ -436,14 +436,51 @@ def test_a_key_the_system_refuses_says_so_and_stays_as_typed(window,
     assert "taken" in window.statusBar().currentMessage()
 
 
-def test_the_capture_key_brings_the_window_back_then_captures(window,
-                                                              fake_hotkey,
-                                                              monkeypatch):
+@pytest.mark.parametrize("mac", [False, True])
+def test_capture_key_restore_order(window, fake_hotkey, monkeypatch, mac):
+    from annotshot import macos
+    monkeypatch.setattr(macos, "IS_MAC", mac)
     started = []
-    monkeypatch.setattr(window, "capture", lambda: started.append(1))
+    monkeypatch.setattr(window, "capture", lambda: started.append(window.isMinimized()))
     window.showMinimized()
     window.hotkey._get().fire()                  # as the system would
-    assert started == [1] and not window.isMinimized()
+    assert started == [mac]
+    window.hide()
+
+
+@pytest.mark.parametrize("result", ["cancel", "picture", "quick", "permission", "keep editing"])
+def test_mac_minimized_capture_final_state(window, fake_hotkey, monkeypatch, result):
+    from annotshot import macos, mainwindow
+    from annotshot.capture import CaptureResult
+    monkeypatch.setattr(macos, "IS_MAC", True)
+    window.set_capture_count(0)
+    quick = result == "quick"
+    window.settings.setValue("capture/copy", quick)
+    window.settings.setValue("capture/minimize", quick)
+    restored = []
+    show = window._show_again
+    def restore():
+        restored.append(True)
+        show()
+    monkeypatch.setattr(window, "_show_again", restore)
+    monkeypatch.setattr(window, "_may_record_screen", lambda: result != "permission")
+    monkeypatch.setattr(window, "maybe_discard", lambda: result != "keep editing")
+    pending = []
+    monkeypatch.setattr(mainwindow.QTimer, "singleShot", lambda ms, fn: pending.append(fn))
+    starts = []
+    monkeypatch.setattr(window, "_start_capture", lambda mode: starts.append(mode))
+    window.showMinimized()
+    window.hotkey._get().fire()
+    if result in ("cancel", "picture", "quick"):
+        assert window.isMinimized()
+        for fn in pending[:]:
+            fn()
+        assert starts == [None]
+        window._capture_done(None if result == "cancel" else CaptureResult(picture()))
+    else:
+        assert not window._capture_pending
+    assert window.isVisible() and window.isMinimized() == quick
+    assert bool(restored) != quick
     window.hide()
 
 

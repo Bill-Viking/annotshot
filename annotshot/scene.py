@@ -11,6 +11,7 @@ import os
 import stat
 import sys
 import tempfile
+import uuid
 import warnings
 import zipfile
 from pathlib import Path
@@ -21,6 +22,7 @@ from PySide6.QtCore import (QBuffer, QIODevice, QPointF, QRect, QRectF, Qt,
 from PySide6.QtGui import QColor, QImage, QPainter, QUndoStack
 from PySide6.QtWidgets import QGraphicsScene
 
+from .annotation_clipboard import build_items
 from .commands import (AddItems, ChangeProps, Crop, MoveResize, RemoveItems,
                        ZOrder)
 from . import theme
@@ -174,6 +176,10 @@ class Document(QGraphicsScene):
         self.undo_stack = UndoStack(self)
         self.rendering = False
         self.handle_size = HANDLE_VIEW_PX
+        # Who this document is to a copied snapshot, and how many times each
+        # snapshot has been pasted here (so repeated pastes cascade).
+        self.ident = uuid.uuid4().hex
+        self.paste_steps: dict[bytes, int] = {}
         self._editing_item = None
         self.path: str | None = None
         # The autosave's bookkeeping: every change to the stack (a push, an
@@ -267,6 +273,20 @@ class Document(QGraphicsScene):
                 z += 1
         self.undo_stack.push(AddItems(self, items, text))
 
+    def discard_empty_placement(self, item, index: int) -> bool:
+        """Cancel an unused Text click, only while its own Add is still last."""
+        stack = self.undo_stack
+        if stack.index() != index or stack.count() != index or not index:
+            return False
+        add = stack.command(index - 1)
+        if type(add) is not AddItems or add.items != [item]:
+            return False
+        self.removeItem(item)
+        # Undo drops an obsolete command without offering it for Redo.
+        add.setObsolete(True)
+        stack.undo()
+        return True
+
     def remove_items(self, items) -> None:
         items = list(items)
         if items:
@@ -283,6 +303,53 @@ class Document(QGraphicsScene):
             self.add_items(clones, "Duplicate")
             self.select_only(clones)
         return clones
+
+    def paste_items(self, entries, *, step: int = 0, visible=None,
+                    text: str = "Paste") -> list[BaseItem]:
+        """Add NEW independent items built from trusted snapshot entries, as
+        ONE undo step, selected, on top (their own stacking order kept).
+        `step` cascades repeated pastes by DUPLICATE_OFFSET; `visible` is the
+        visible part of the picture. Prefer to fit the group there, then
+        fit it on the picture, then bring individual marks into reach.
+        Nothing is changed when an entry cannot be rebuilt."""
+        items = build_items(list(entries))
+        if not items:
+            return []
+        self.end_text_edit()
+        items.sort(key=lambda i: i.zValue())
+        picture = self.sceneRect()
+        area = picture.intersected(visible) if visible is not None else picture
+        if area.isEmpty():
+            area = picture
+        group = QRectF()
+        for item in items:
+            group = group.united(item.sceneBoundingRect())
+
+        offset = step * DUPLICATE_OFFSET
+        if step > 1 and not area.contains(group.translated(offset, offset)):
+            offset = DUPLICATE_OFFSET
+
+        def shift(start, size, group_start, group_size, lo, span, edge, extent):
+            # Keep the group together even when zoomed in. Only when the
+            # entire picture is too small do we fit marks individually on
+            # this axis, so no editable mark is stranded outside the crop.
+            if group_size <= extent:
+                start, size = group_start, group_size
+            if size > span:
+                lo, span = edge, extent
+            target = max(lo, min(start + offset, lo + span - size))
+            return target - start
+
+        for item in items:
+            r = item.sceneBoundingRect()
+            item.moveBy(
+                shift(r.x(), r.width(), group.x(), group.width(),
+                      area.x(), area.width(), picture.x(), picture.width()),
+                shift(r.y(), r.height(), group.y(), group.height(),
+                      area.y(), area.height(), picture.y(), picture.height()))
+        self.add_items(items, text)
+        self.select_only(items)
+        return items
 
     def bring_to_front(self, items) -> None:
         items = sorted(items, key=lambda i: i.zValue())

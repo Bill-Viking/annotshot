@@ -18,7 +18,7 @@ from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QGuiApplication, QImage
 from PySide6.QtWidgets import QGraphicsRectItem, QGraphicsView, QMenu
 
 from . import theme
-from .items import BaseItem, ITEM_TYPES
+from .items import MIN_SIZE, BaseItem, ITEM_TYPES
 from .scene import CANVAS_COLOR, Document
 from .tools import (ITEM_FOR_TOOL, MIN_DRAG, TYPING_TOOLS, Tool, click_geom, drag_geom,
                     make_item)
@@ -33,6 +33,11 @@ HINT_INK = QColor("#7D8994")         # Light's; the theme's "hint" token
 FADE_ALPHA = 166
 FADE = QColor(CANVAS_COLOR)
 FADE.setAlpha(FADE_ALPHA)
+# The live outline of a text box being dragged out: a wide white line under a
+# dashed dark one, so one of the two shows on any picture. View-only: it is
+# painted by the view's foreground, which no render, save or print reaches.
+OUTLINE_LIGHT = QColor("#FFFFFF")
+OUTLINE_DARK = QColor("#101820")
 
 
 def fade_color() -> QColor:
@@ -44,7 +49,8 @@ def fade_color() -> QColor:
 
 class EditorView(QGraphicsView):
     zoomChanged = Signal(float)
-    toolDone = Signal()          # successful placement (and Crop) selects
+    # Placement completed. toolChanged separately tracks the active tool.
+    toolDone = Signal()
     toolChanged = Signal()
 
     def __init__(self, doc: Document, parent=None, settings=None):
@@ -57,9 +63,14 @@ class EditorView(QGraphicsView):
         self.tool = Tool.SELECT
         self.empty_hint = EMPTY_HINT
         self._press = None           # (view pos, scene pos) of a tool drag
+        self._followup_click = False
         self._preview = None
+        self._drag_view = None       # latest view pos of that drag
         self._handle_drag = None
         self._before: dict | None = None
+        self._gesture_timer = QTimer(self)
+        self._gesture_timer.setInterval(100)
+        self._gesture_timer.timeout.connect(self.check_gesture)
         self._fit_pending = True
         self.settings = settings
         self.remember_props = self._remember_enabled()
@@ -204,10 +215,13 @@ class EditorView(QGraphicsView):
     # -- document / zoom --------------------------------------------------
     def set_document(self, doc: Document) -> None:
         if hasattr(self, "doc"):
+            self.cancel_gesture()
             self.doc.editingChanged.disconnect(self._typing_changed)
             self.doc.end_text_edit()
         self._press = self._preview = self._before = self._handle_drag = None
+        self._drag_view = None
         self.doc = doc
+        doc.show_handles = self._handles_live()
         doc.editingChanged.connect(self._typing_changed)
         self.setScene(doc)
         if not getattr(self, "_cursor_event_primed", False):
@@ -270,6 +284,7 @@ class EditorView(QGraphicsView):
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
         super().drawForeground(painter, rect)
         self._fade_beyond_picture(painter, rect)
+        self._paint_text_outline(painter)
         if self.doc.is_placeholder:
             self._draw_empty_hint(painter)
 
@@ -329,6 +344,18 @@ class EditorView(QGraphicsView):
 
     # -- tools ------------------------------------------------------------
     def event(self, event):
+        if (event.type() in (QEvent.ShortcutOverride, QEvent.KeyPress)
+                and self.gesture_pending()
+                and event.key() == Qt.Key_Escape
+                and event.modifiers() == Qt.NoModifier):
+            # Escape cancels a drag being made, like a right-click does; it
+            # is not the window's Escape (stop typing / leave the tool).
+            # Acting on the ShortcutOverride (which claims the key from the
+            # window's shortcut) is enough: the KeyPress that follows finds
+            # no drag left and does nothing.
+            self.cancel_gesture()
+            event.accept()
+            return True
         if event.type() in (QEvent.ShortcutOverride, QEvent.KeyPress) and hasattr(self, "doc"):
             # Forward Delete always belongs to the live text editor. The
             # shared Delete action still removes an object when clicked.
@@ -363,16 +390,25 @@ class EditorView(QGraphicsView):
     def set_tool(self, tool: Tool) -> None:
         """Set the mode, including automatic completion and document refresh."""
         self.doc.end_text_edit()
-        self._cancel_preview()
+        self.cancel_gesture()
         if tool is not self.tool:
             self._once_border.clear()
         self.tool = tool
+        self.doc.show_handles = self._handles_live()
+        for item in self.doc.selected():
+            item.update()
         select = tool is Tool.SELECT
         self.setInteractive(select)           # create tools own the mouse
         self.setDragMode(QGraphicsView.RubberBandDrag if select
                          else QGraphicsView.NoDrag)
-        self.viewport().setCursor(Qt.ArrowCursor if select else Qt.CrossCursor)
+        self.viewport().setCursor(Qt.ArrowCursor if select
+                                  else self._tool_cursor())
         self.toolChanged.emit()
+
+    def _tool_cursor(self):
+        """What the pointer shows over the picture while a tool is armed:
+        the I-beam for Text (a click there types), else the cross."""
+        return Qt.IBeamCursor if self.tool is Tool.TEXT else Qt.CrossCursor
 
     def pick_tool(self, tool: Tool) -> None:
         """An explicit drawing pick gives the next gesture its own target.
@@ -388,6 +424,12 @@ class EditorView(QGraphicsView):
     def _typing_changed(self, item):
         self.setInteractive(self.tool is Tool.SELECT or item is not None)
 
+    def _handles_live(self) -> bool:
+        """Whether a press or hover on a selected mark's handle is a resize
+        under the current non-Select tool: only Crop keeps that. A drawing
+        tool that stays armed after a placement always starts the next one."""
+        return self.tool not in ITEM_FOR_TOOL
+
     def selected_handle_at(self, point):
         for item in reversed(self.doc.selected()):
             handle = item.handle_at(item.mapFromScene(point))
@@ -401,7 +443,39 @@ class EditorView(QGraphicsView):
     def _cancel_preview(self) -> None:
         if self._preview is not None and self._preview.scene() is self.doc:
             self.doc.removeItem(self._preview)
-        self._press = self._preview = None
+        self._press = self._preview = self._drag_view = None
+        self.viewport().update()          # the live outline goes with it
+
+    def gesture_pending(self) -> bool:
+        return (self._press is not None or self._handle_drag is not None
+                or self._before is not None)
+
+    def cancel_gesture(self) -> None:
+        """Roll back only the unfinished gesture, keeping completed undo steps.
+
+        Clear the scene's mouse grab too: a late move/release must not mutate
+        a restored item or create a cancelled mark after a focus transfer.
+        """
+        self._gesture_timer.stop()
+        before, self._before = self._before, None
+        self._handle_drag = None
+        self._cancel_preview()
+        if before is not None:
+            for item, geom in before.items():
+                if item.scene() is self.doc:
+                    item._handle = None
+                    item.set_geom(geom)
+        grabber = self.doc.mouseGrabberItem()
+        if grabber is not None and before is not None:
+            grabber.ungrabMouse()
+
+    def check_gesture(self) -> bool:
+        """A held press can finish outside the viewport; a lost release cancels."""
+        if self.gesture_pending() and not QGuiApplication.mouseButtons() & Qt.LeftButton:
+            self.cancel_gesture()
+        if not self.gesture_pending():
+            self._gesture_timer.stop()
+        return self.gesture_pending()
 
     def _start_preview(self, p: QPointF) -> None:
         if self.tool is Tool.CROP:
@@ -418,7 +492,10 @@ class EditorView(QGraphicsView):
             else:
                 item.set_geom(drag_geom(self.tool, p, p))
             item.setZValue(self.doc.next_z())
-        self.doc.addItem(item)
+        # A Text drag needs only the guide painted by this view. Keeping the
+        # empty box out of the document also keeps it out of copies and saves.
+        if self.tool is not Tool.TEXT:
+            self.doc.addItem(item)
         self._preview = item
 
     def _update_preview(self, p0: QPointF, p1: QPointF) -> None:
@@ -428,6 +505,41 @@ class EditorView(QGraphicsView):
             self._preview.add_point(p1)
         else:
             self._preview.set_geom(drag_geom(self.tool, p0, p1))
+        if self.tool is Tool.TEXT:
+            self.viewport().update()
+
+    def _text_outline_rect(self) -> QRectF | None:
+        """The box a Text drag will make, once the press has travelled far
+        enough to be a drag; None for a click, any other tool, or no drag."""
+        if (self.tool is not Tool.TEXT or self._press is None
+                or self._preview is None or self._drag_view is None
+                or (self._drag_view - self._press[0]).manhattanLength() < MIN_DRAG):
+            return None
+        r = self._preview.scene_rect()
+        return QRectF(r.x(), r.y(), max(r.width(), MIN_SIZE),
+                      max(r.height(), MIN_SIZE))
+
+    def _paint_text_outline(self, painter: QPainter) -> None:
+        rect = self._text_outline_rect()
+        if rect is None or self.doc.rendering:
+            return
+        dpr = self._dpr()
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, False)
+        painter.setBrush(Qt.NoBrush)
+        under = QPen(OUTLINE_LIGHT, 4 * dpr)
+        under.setCosmetic(True)
+        under.setJoinStyle(Qt.MiterJoin)
+        painter.setPen(under)
+        painter.drawRect(rect)
+        over = QPen(OUTLINE_DARK, 2 * dpr)
+        over.setCosmetic(True)
+        over.setJoinStyle(Qt.MiterJoin)
+        over.setStyle(Qt.CustomDashLine)
+        over.setDashPattern([3, 3])
+        painter.setPen(over)
+        painter.drawRect(rect)
+        painter.restore()
 
     def _new_text_colour(self, item: BaseItem) -> None:
         """Choose ink once, before creation enters the undo stack.
@@ -449,8 +561,8 @@ class EditorView(QGraphicsView):
         patch = QImage(math.ceil(source.width()), math.ceil(source.height()),
                        QImage.Format_RGB888)
         patch.fill(Qt.black)
-        # The preview is already in the scene. Hide it, including its
-        # editor, and suppress selection furniture on the existing marks.
+        # A Callout preview is already in the scene. Hide it and suppress
+        # selection frames on the existing marks while sampling the picture.
         visible, rendering = item.isVisible(), self.doc.rendering
         item.setVisible(False)
         self.doc.rendering = True
@@ -478,7 +590,18 @@ class EditorView(QGraphicsView):
 
     def _finish_tool(self, dragged: bool, p0: QPointF, p1: QPointF) -> None:
         item, tool = self._preview, self.tool
-        self._press = self._preview = None
+        self._press = self._preview = self._drag_view = None
+        if not dragged and tool in TYPING_TOOLS:
+            # Decide on release so a deliberate drag can still overlap text.
+            hit = next((i for i in self.doc.items(p0)
+                        if isinstance(i, BaseItem) and i is not item), None)
+            if (hit is not None and hit.KIND == item.KIND
+                    and hit.rect.contains(hit.mapFromScene(p0))):
+                if item.scene() is self.doc:
+                    self.doc.removeItem(item)
+                self.doc.select_only([hit])
+                hit.start_edit(hit.mapFromScene(p0))
+                return
         if tool is Tool.CROP:
             self.doc.removeItem(item)
             item = None
@@ -501,19 +624,34 @@ class EditorView(QGraphicsView):
                 item.set_geom(geom)
                 self._new_text_colour(item)
                 self.doc.add_items([item], f"Add {item.LABEL}")
-        if tool is Tool.CROP or item is not None:
-            # Switch before opening a live caret: set_tool ends typing.
-            self._once_border.clear()
+                if not dragged and (tool is Tool.TEXT or
+                                    (tool is Tool.CALLOUT and self._followup_click)):
+                    # An unused click to finish typing must not leave a mark.
+                    # Keep deliberately sized boxes and standalone bubbles.
+                    item.discard_blank_at = self.doc.undo_stack.index()
+        self.viewport().update()              # the live outline goes
+        if tool is Tool.CROP:
+            # Crop is one-shot: it hands the view back to Select. Every
+            # drawing tool stays armed for the next placement.
             self.set_tool(Tool.SELECT)
+        if tool is Tool.CROP or item is not None:
+            self._once_border.clear()
             self.toolDone.emit()
         self.doc.select_only([item] if item is not None and tool is not Tool.PEN else [])
-        if item is not None:
-            if tool in TYPING_TOOLS:
-                item.start_edit()
+        if item is not None and tool in TYPING_TOOLS:
+            item.start_edit()
 
     def viewportEvent(self, event):
         result = super().viewportEvent(event)
-        if event.type() == QEvent.MouseMove and not self.doc.is_editing():
+        if (event.type() == QEvent.MouseMove and self.tool is not Tool.SELECT
+                and self.doc.is_editing()):
+            # Typing under an armed tool: a press outside the box being edited
+            # finishes it and starts the next, so only the box's own text
+            # keeps its I-beam; items under the pointer offer no move cursor.
+            editor = self.doc.editing_item.editor
+            if not editor.contains(editor.mapFromScene(self._scene_pos(event))):
+                self.viewport().setCursor(self._tool_cursor())
+        elif event.type() == QEvent.MouseMove and not self.doc.is_editing():
             # Qt can retain the last hover cursor when a gesture changes
             # tools or Undo changes the hovered geometry. Resolve handles
             # against Qt's press target in Select; a selected rear handle
@@ -524,11 +662,11 @@ class EditorView(QGraphicsView):
                 handle = body.handle_at(body.mapFromScene(point)) if body is not None else None
                 hit = (body, handle) if handle is not None else None
             else:
-                hit = self.selected_handle_at(point)
+                hit = self.selected_handle_at(point) if self._handles_live() else None
             if hit:
                 cursor = hit[0].handle_cursor(hit[1])
             elif self.tool is not Tool.SELECT:
-                cursor = Qt.CrossCursor
+                cursor = self._tool_cursor()
             else:
                 cursor = Qt.SizeAllCursor if body is not None else Qt.ArrowCursor
             self.viewport().setCursor(cursor)
@@ -536,31 +674,60 @@ class EditorView(QGraphicsView):
 
     # -- mouse ------------------------------------------------------------
     def mousePressEvent(self, event):
+        if self.gesture_pending() and event.button() in (Qt.LeftButton, Qt.RightButton):
+            if event.button() == Qt.RightButton:
+                self._menu_blocked = True
+                self.cancel_gesture()
+                event.accept()
+                return
+            self.cancel_gesture()  # a new press cannot complete a lost release
+        self._followup_click = False
         if self.tool is not Tool.SELECT and self.doc.is_editing():
-            editor = self.doc.editing_item.editor
+            active = self.doc.editing_item
+            editor = active.editor
             if editor.contains(editor.mapFromScene(self._scene_pos(event))):
                 super().mousePressEvent(event)
-            else:
-                self.doc.end_text_edit()
+                return
+            if (event.button() == Qt.LeftButton
+                    and active.rect.contains(active.mapFromScene(self._scene_pos(event)))):
+                # Clicking the empty space below a short line stays in this box.
+                cursor = editor.textCursor()
+                cursor.movePosition(cursor.MoveOperation.End)
+                editor.setTextCursor(cursor)
+                editor.setFocus(Qt.MouseFocusReason)
+                event.accept()
+                return
+            self.doc.end_text_edit()
+            if event.button() != Qt.LeftButton or self.tool not in TYPING_TOOLS:
                 event.accept()       # this press only ends typing
-            return
+                return
+            # Text (or Callout) is still armed: this same press starts the
+            # next one.
+            self._followup_click = True
         if self.tool is Tool.SELECT:
             super().mousePressEvent(event)
             if event.button() == Qt.LeftButton:
                 self._before = {i: i.geom() for i in self.doc.selected()}
+                self._gesture_timer.start()
             return
         if event.button() == Qt.LeftButton:
             self._menu_blocked = False
             p = self._scene_pos(event)
-            handle = self.selected_handle_at(p)
+            # An armed drawing tool always draws: the mark it just placed
+            # stays selected (for the Properties bar) but its handles belong
+            # to Select, so a next mark may start on a corner or an arrow tip.
+            handle = self.selected_handle_at(p) if self._handles_live() else None
             if handle is not None:
                 self._handle_drag = handle
                 self._before = {handle[0]: handle[0].geom()}
+                self._gesture_timer.start()
                 event.accept()
                 return
             self.doc.clearSelection()
             self._press = (event.position(), p)
+            self._drag_view = event.position()
             self._start_preview(p)
+            self._gesture_timer.start()
         elif event.button() == Qt.RightButton:
             if self._press is not None:  # cancels the drag, shows no menu
                 self._menu_blocked = True
@@ -568,29 +735,36 @@ class EditorView(QGraphicsView):
         event.accept()
 
     def mouseMoveEvent(self, event):
+        if self.gesture_pending() and not event.buttons() & Qt.LeftButton:
+            self.cancel_gesture()
         if self._handle_drag is not None:
             item, handle = self._handle_drag
             item.drag_handle(handle, self._scene_pos(event))
             event.accept()
             return
         if self._press is not None and self._preview is not None:
+            self._drag_view = event.position()
             self._update_preview(self._press[1], self._scene_pos(event))
             event.accept()
             return
         if self.tool is not Tool.SELECT and not self.doc.is_editing():
-            hit = self.selected_handle_at(self._scene_pos(event))
-            self.viewport().setCursor(hit[0].handle_cursor(hit[1]) if hit else Qt.CrossCursor)
+            hit = self.selected_handle_at(self._scene_pos(event)) \
+                if self._handles_live() else None
+            self.viewport().setCursor(hit[0].handle_cursor(hit[1]) if hit
+                                      else self._tool_cursor())
             event.accept()
             return
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton:
+            self._gesture_timer.stop()
         if self._handle_drag is not None and event.button() == Qt.LeftButton:
             item, handle = self._handle_drag
             item.drag_handle(handle, self._scene_pos(event))
             self._handle_drag = None
-            self.doc.commit_geometry(self._before)
-            self._before = None
+            before, self._before = self._before, None
+            self.doc.commit_geometry(before)
             event.accept()
             return
         if self.tool is not Tool.SELECT and self.doc.is_editing():
@@ -599,8 +773,8 @@ class EditorView(QGraphicsView):
         if self.tool is Tool.SELECT:
             super().mouseReleaseEvent(event)
             if self._before is not None and event.button() == Qt.LeftButton:
-                self.doc.commit_geometry(self._before)
-                self._before = None
+                before, self._before = self._before, None
+                self.doc.commit_geometry(before)
             return
         if event.button() == Qt.LeftButton and self._press is not None:
             v0, p0 = self._press
@@ -651,7 +825,7 @@ class EditorView(QGraphicsView):
         event.accept()
 
     def mouseDoubleClickEvent(self, event):
-        if self.tool is Tool.SELECT:
+        if self.tool is Tool.SELECT or self.doc.is_editing():
             super().mouseDoubleClickEvent(event)
         else:
             event.accept()

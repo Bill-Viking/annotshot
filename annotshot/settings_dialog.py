@@ -100,6 +100,10 @@ class SettingsDialog(QDialog):
         self.hotkey_edit = self._edit(w.hotkey_sequence())
         self.hotkey_edit.setAccessibleName(HOTKEY_NAME)
         self.hotkey_edit.chordEntered.connect(self.commit_hotkey, Qt.DirectConnection)
+        # Clearing capture uses Off: retain the saved choice and publish any
+        # failed native release through the existing owner transaction.
+        self.hotkey_edit.clearRequested.connect(lambda: self._off_toggled(True),
+                                               Qt.DirectConnection)
         self.hotkey_off = QCheckBox("Off", page)
         self.hotkey_off.setAccessibleName(f'{HOTKEY_NAME}: Off')
         self.hotkey_off.setChecked(w.hotkey_off())
@@ -147,6 +151,8 @@ class SettingsDialog(QDialog):
             edit.setAccessibleName(name)
             edit.chordEntered.connect(lambda seq, k=key: self.commit(k, seq),
                                       Qt.DirectConnection)
+            edit.clearRequested.connect(lambda k=key: self.commit(k, QKeySequence()),
+                                        Qt.DirectConnection)
             # The field's existing trailing action reports ×. The owner gives
             # ordinary clear its F35 meaning, also for programmatic clear().
             edit.clearButton().defaultAction().triggered.connect(

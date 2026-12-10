@@ -1,13 +1,14 @@
 # Annotshot user manual
 
-Sunday 2026-11-29 · for Annotshot 0.4.5
+Wednesday 2026-12-09 · for Annotshot 0.4.6
 
 ## Your first screenshot
 
 1. Click **Capture**. Drag over the part of the screen you want and release.
-2. Click **Text**, click the picture, and type your note.
-3. Press **Escape**, then click **Copy image** to copy the picture with your note.
-4. In your message, choose **Paste**.
+2. Choose **Text**. Click where you want the note, or drag to set its width. Type your note.
+3. Switch to your message and choose **Paste**. With the default settings, the whole marked screenshot is ready.
+
+If you turned off automatic copying or copied something else, choose **Copy image** before pasting.
 
 To send an attachment, click **Save…**, choose **PNG image**, and save it in a folder you can find. Attach that file to your message.
 
@@ -50,13 +51,13 @@ For a silent install or removal, download the MSI from **Releases**. Run the mat
 **Install:**
 
 ```
-msiexec /i Annotshot-0.4.5.msi /qn
+msiexec /i Annotshot-0.4.6.msi /qn
 ```
 
 **Remove:**
 
 ```
-msiexec /x Annotshot-0.4.5.msi /qn
+msiexec /x Annotshot-0.4.6.msi /qn
 ```
 
 ### macOS
@@ -89,7 +90,7 @@ When you open Annotshot on its own, look for **Capture** at the bottom of the we
 - **Windows installer:** Close Annotshot and run the new installer.
 - **Windows zip:** Close Annotshot, extract the new zip to a separate folder, and start the new copy.
 - **Windows MSI:** An MSI upgrade over an installed copy passed on a Windows machine on 16 November 2026.
-- **macOS:** Close Annotshot and replace **Annotshot.app** in **Applications** with the new copy. After an update of the unsigned app, capture may need permission again. If Annotshot is already enabled in the screen recording list, remove it, add it again from **Applications**, and switch it on.
+- **macOS:** Choose **Quit Annotshot** (Command+Q). Closing the window can leave Annotshot running. Drag the new **Annotshot.app** into **Applications**, choose **Replace**, then open it from **Applications**. After an update of the unsigned app, capture may need permission again. If Annotshot is already enabled in the screen recording list, remove it, add it again from **Applications**, and switch it on.
 - **Linux:** Close Annotshot and extract the new zip to a separate folder.
 
 ### Removing Annotshot
@@ -162,7 +163,7 @@ These are the default editor shortcuts. On a Mac, use **Command** wherever the t
 | **Capture** | Starts a new screenshot. Drag to choose an area, or click an available window on Windows or Mac. | Ctrl+N |
 | **Open…** | Opens an Annotshot editable file (`.annotshot`) so you can keep editing it. | Ctrl+O |
 | **Save…** | Choose a picture, a Word document, a PowerPoint slide or an editable `.annotshot` file. See **Saving** for what the two shortcuts do. | Ctrl+S, Ctrl+Shift+S |
-| **Copy image** | Puts the finished picture, with all your marks, on the clipboard. | Ctrl+C |
+| **Copy image** | Copies the whole picture with all your marks, even when an object is selected. | Ctrl+C unless copying text |
 | **Recent** | Shows or hides **Recent captures**. | — |
 | **Close picture** | Closes the current picture and returns to the welcome window. | Ctrl+W |
 | **Undo** | Takes back the last change. Hover over it to see which change. | Ctrl+Z |
@@ -175,7 +176,7 @@ The tools come first: **Select, Text, Callout, Rect, Ellipse, Arrow, Highlight, 
 
 **Duplicate, Front, Back and Delete show their word beside the icon when there is room.** Undo, Redo and Settings… show an icon; hover over a button to see its name and current shortcut. **Copy image** and **Close picture** keep their words as the window narrows; other labels can become icons, and both bars wrap onto more lines.
 
-After you place a shape or finish a pen stroke, Annotshot returns to **Select**. The object you just made is selected, except a pen stroke. Pull its handles to adjust it, or choose a drawing tool to draw another. Crop returns to **Select**. Choosing a drawing tool clears the selection and shows that tool’s starting values in the property strip.
+Your drawing tool stays selected so you can make several marks in a row. Choose **Select** to move a mark or edit an earlier one. Crop returns to **Select**. Choosing a drawing tool clears the selection and shows that tool’s starting values in the property strip.
 
 ### Row 3: the property strip
 
@@ -186,7 +187,7 @@ By default, drawing tools remember your settings when you reopen Annotshot. When
 ## The tools
 
 - **Select**: click an object to select it, drag it to move it, and pull one of its eight square handles to resize it. An arrow has two handles, one at each end. Drag across empty picture to select several objects; Ctrl+click adds or removes one.
-- **Text**: click once for a ready-sized text box, or drag to set its width. You start typing right away. The box grows taller when the text needs more room. Double-click a text box later to edit its text again. With factory settings, you start with 32-pixel text and no border.
+- **Text** — Click where you want the words and start typing. To set the width yourself, drag instead. An outline follows your pointer until you let go. The box grows taller as you type. Press **Escape** to finish typing. With **Text** active, click existing words to edit them. In **Select**, double-click them. With factory settings, you start with 32-pixel text and no border.
 - **Callout**: a speech bubble. Drag to draw its box (or click once for a ready-sized one) and type, just as in a text box: the same font, size, style, alignment and colors. Its pointer starts below and to the left of the box; select the callout and drag the small square handle at the pointer's end to point at anything. Moving the callout moves the pointer with it; resizing the box leaves the pointer's end where you put it. With factory settings, you start with 32-pixel text and a 4-pixel red outline.
 - **Rect**: drag to draw a rectangle (red outline, no fill to start).
 - **Ellipse**: drag to draw an ellipse or circle.
@@ -225,6 +226,16 @@ While you are typing in a text box, **Undo** and **Redo** work on your typing, a
 
 Press **Esc** to stop typing. Press **Esc** again to clear the selection.
 
+## Copy and paste marks
+
+Choose **Select** and click a mark, or drag around several. Press **Command+C** then **Command+V** on a Mac (**Ctrl+C** then **Ctrl+V** on Windows or Linux). The pasted marks are selected. You can move them together or change each one independently. You can also open another picture in the same session and paste there.
+
+While typing, those keys copy and paste words. To copy the text box itself, finish typing, choose **Select** and click the box. To copy the whole screenshot at any time, click **Copy image**.
+
+With the normal Copy shortcut, pasting in another app gives you the whole screenshot with all its marks. To share just the selected marks, right-click one and choose **Copy objects**. That puts only those marks on the clipboard.
+
+With automatic copying on, pasting marks into Annotshot puts the complete updated screenshot on the clipboard for other apps. You can still paste the same editable marks again in Annotshot, even after another capture. Clicking **Copy image** clears the editable copy.
+
 ## Duplicate, Front, Back, Delete
 
 - **Duplicate** (Ctrl+D): makes a copy of the selected objects, a little down and to the right, on top of everything.
@@ -240,13 +251,15 @@ All four can be undone. With nothing selected, these commands are unavailable an
 
 ## The right-click menu
 
-Right-click the picture to copy it, save it or start another capture. The menu also has **Settings…**, **Help**, **Send feedback…**, **About Annotshot…** and **Quit Annotshot**. Right-click an object for **Duplicate**, **Front**, **Back** and **Delete**. While drawing a new object, right-click to cancel the drag.
+Right-click the picture to copy it, save it or start another capture. The menu also has **Settings…**, **Help**, **Send feedback…**, **About Annotshot…** and **Quit Annotshot**. Right-click an object for **Copy objects**, **Paste**, **Duplicate**, **Front**, **Back** and **Delete**. While drawing a new object, right-click to cancel the drag.
 
 ## Recent captures
 
 The **Recent captures** pane shows your screenshots newest first, with the time or date beneath each one. It starts on the right of the editor; you can also dock it on the left or along the bottom, or float it. You choose the count in **Captures to keep** in **Settings… → Capture**; it starts at 12. When Annotshot saves a new capture to **Recent captures**, it removes older unedited captures beyond your chosen count. Captures with saved edits can stay longer. Quick captures appear here too when keeping captures is on.
 
-- Click a picture in **Recent captures** to reopen it with its saved marks. A frame marks the picture you have open, and opening another kept picture brings its thumbnail into view when it is in the list.
+If an interrupted save leaves files that Annotshot cannot identify safely, automatic removal pauses. Older pictures can stay beyond your count. Open **Recent captures** and choose **Older captures kept** for details after a capture reports a cleanup problem. You can still delete individual pictures. Back up the folder before investigating recovery files. They may hold your only copy.
+
+- Click a picture in **Recent captures** to reopen it with its saved marks. You can also select a thumbnail with the arrow keys and press **Return** to open it and work on the picture. While the thumbnail list has focus, pressing **Delete** leaves both the picture and its marks alone. A frame marks the picture you have open, and opening another kept picture brings its thumbnail into view when it is in the list.
 - **Right-click** a picture for **Open**, **Save…**, **Show in folder**, **Delete** (removes the capture and your changes to it at once), and **Clear recent captures**. **Save…** saves the picture with its marks without opening it. Before **Clear recent captures** deletes anything, it shows how many captures you’ll remove, including those outside your search results.
 - Each kept capture starts as a PNG in `Pictures/Annotshot/Recent` (the Store app uses `Captures/Recent` in app data). Its saved edits go in a `.annotshot` file beside it. To find these files, right-click the capture and choose **Show in folder**. To remove both, choose **Delete**. If you delete only the PNG yourself, the editable file can still open.
 - Drag the pane by its title to the left, right or bottom of the window, or out of the window to float it; its **×** hides it when docked and returns it to the window when floating. Click **Recent** in the top bar to show or hide it, or right-click the picture and choose **Recent captures** to bring it back. Annotshot remembers where you left it.
@@ -264,7 +277,7 @@ Use **Send feedback…** in About, Settings or the picture’s right-click menu 
 
 ## Saving
 
-By default, Annotshot keeps each new screenshot in **Recent captures**. It saves your marks automatically after you pause. If you are typing, press **Escape** or click outside the text box to finish the edit. If Annotshot says it could not keep your changes, use **Save…** and choose **Annotshot editable** in another folder.
+By default, Annotshot keeps each new screenshot in **Recent captures**. It saves your marks automatically after you pause. If you are typing, press **Escape** or click outside the text box to finish the edit. If Annotshot says it could not keep your changes, use **Save…** and choose **Annotshot editable** in another folder. If you try to leave the picture, you can save a copy, discard your changes or cancel. Cancel keeps the picture open with its undo history.
 
 If **Captures to keep** is **Off**, choose **Save…** and **Annotshot editable** to keep a new capture editable. Later edits save to that file. When you open a `.annotshot` file, your edits save directly into the file you opened. Reopening a picture starts a new **Undo** history.
 
@@ -296,13 +309,15 @@ Choose **Word document** to save a `.docx` with the marked picture centred betwe
 
 ## Copy and paste a picture
 
-If you are typing, press **Escape** to finish before you paste.
+Click **Copy image** to put the whole marked screenshot on the clipboard, even if you have selected an object.
 
-With **Copy to the clipboard right after each capture** on, Annotshot updates the picture on the clipboard after you finish typing or drawing, as long as the clipboard still holds that copy. If the clipboard holds something else or automatic copying is off, click **Copy image** first. In your message or document, choose **Paste**. If the app does not accept pasted pictures, use **Save…** to save a **PNG image** you can attach.
+With **Copy to the clipboard right after each capture** on, Annotshot keeps that picture up to date, including your latest words when you switch apps or close the picture. You can go straight to another app and paste. If you copy something elsewhere, Annotshot leaves it alone. Click **Copy image** to put the whole picture back. In your message or document, choose **Paste**. If the app cannot paste pictures, use **Save…** to save a **PNG image** you can attach.
 
 An automatic update says **Copied with your marks** followed by your Paste key. If Annotshot could not save your edits automatically, copying your marks to the clipboard leaves the save warning alone. A successful autosave clears the warning if it is still showing.
 
-The default shortcut for **Copy image** is **Ctrl+C** on Windows or **Command+C** on a Mac.
+When switching apps updates the picture while you type, Annotshot finishes the text edit. Double-click the text to continue typing when you return.
+
+Outside text fields, **Ctrl+C** on Windows or **Command+C** on a Mac copies the whole picture. In **Select**, the shortcut also keeps the selected marks editable for pasting inside Annotshot. When you copy selected marks this way, Annotshot can still ask whether to save an unsaved picture before closing it.
 
 Once you save the picture or use **Copy image**, you can start another capture without a save prompt until you make another change.
 
@@ -322,7 +337,8 @@ On a Mac, use the **Command** key wherever this table says Ctrl.
 | Ctrl+O | Open… |
 | Ctrl+S | Save changes to the current editable file, or open the Save window if there is none |
 | Ctrl+Shift+S | Save… (always opens the Save window) |
-| Ctrl+C | Copy image |
+| Ctrl+C | Copy the whole picture and keep selected marks editable in Annotshot |
+| Ctrl+V | Paste copied marks |
 | Ctrl+Z | Undo |
 | Ctrl+Y or Ctrl+Shift+Z | Redo |
 | Ctrl+D | Duplicate |
@@ -347,9 +363,9 @@ You can change action and tool keys in **Settings…**. Tool letters work with t
 
 Click **Settings…** (the gear at the end of the main bar), or press **Ctrl+, (Comma)**. Annotshot remembers your settings for next time. Click **Close** when you are done.
 
-**Shortcuts.** Each row shows a shortcut you can change. **Capture from anywhere** is first, followed by **Capture**, **Copy image** and **Save…**; click **More shortcuts (24)** for the other rows. Click the key box and press the new key, holding any modifiers with it; the change takes effect at once. Hints below the key box explain which extra key to press. A key that another button already uses is refused, and one line at the bottom names that button. **Reset** puts one row back to Annotshot's own key; **Reset all** puts every row back. Clear an action or tool’s box (the small ×) to leave it with no key.
+**Shortcuts.** Each row shows a shortcut you can change. **Capture from anywhere** is first, followed by **Capture**, **Copy image** and **Save…**; click **More shortcuts (24)** for the other rows. Click the key box and press the new key, holding any modifiers with it; the change takes effect at once. Hints below the key box explain which extra key to press. A key that another button already uses is refused, and one line at the bottom names that button. **Reset** puts one row back to Annotshot's own key; **Reset all** puts every row back. To remove an action or tool shortcut, click its small × or click its key box and press **Backspace** or **Delete** alone. Hold a modifier if you want to assign a combination such as **Ctrl+Delete**.
 
-**Capture from anywhere.** One key that starts a capture even while another app is in front. The default capture key is Control+Command+Space on Mac and Ctrl+Alt+Space on Windows. Annotshot comes back if it was minimized and starts a capture with your saved wait and frozen-screen choice. Updates keep your saved key. Click Reset beside Capture from anywhere to use the current default. On Mac, Control+Command+Space can also open Emoji & Symbols. If the picker opens instead of a capture, or you want the shortcut back for emoji, choose Change key or Turn off from the key button beside Capture. Tick **Off** to turn it off; clearing this key box only lets you enter a replacement and keeps your working key. If the system or another app holds the key you pick, Annotshot keeps the key you had. If no key is registered, the requested key stays selected for retry. The amber key button offers a way to choose another key. Use Ctrl, Alt or Shift (on a Mac: Control, Option, Shift or Command) with a letter, a digit or Space, or an F key alone. On a Mac, keypad keys cannot be used for **Capture from anywhere**. On Windows, use the digit keys above the letters instead of keypad digits. Reset all restores the default capture key and keeps your Off setting. On Linux this row is greyed out: it is not available on Linux yet.
+**Capture from anywhere.** One key that starts a capture even while another app is in front. The default capture key is Control+Command+Space on Mac and Ctrl+Alt+Space on Windows. Annotshot comes back if it was minimized and starts a capture with your saved wait and frozen-screen choice. Updates keep your saved key. Click Reset beside Capture from anywhere to use the current default. On some Windows keyboards, AltGr acts like Ctrl+Alt. If AltGr+Space starts capture while you type, choose another capture key or turn it off. On Mac, Control+Command+Space can also open Emoji & Symbols. If the picker opens instead of a capture, or you want the shortcut back for emoji, choose Change key or Turn off from the key button beside Capture. Tick **Off** or press **Backspace** or **Delete** alone in the key box to turn off the capture shortcut. Annotshot remembers the key so you can turn it back on. The small × in this row clears the box for entering a replacement. If the system or another app holds the key you pick, Annotshot keeps the key you had. If no key is registered, the requested key stays selected for retry. The amber key button offers a way to choose another key. Use Ctrl, Alt or Shift (on a Mac: Control, Option, Shift or Command) with a letter, a digit or Space, or an F key alone. On a Mac, keypad keys cannot be used for **Capture from anywhere**. On Windows, use the digit keys above the letters instead of keypad digits. Reset all restores the default capture key and keeps your Off setting. On Linux this row is greyed out: it is not available on Linux yet.
 
 **Capture.** Copying starts on. Minimizing after copying starts off. For **Keep Annotshot running when its window is closed**, see **Closing and quitting**.
 
@@ -358,7 +374,7 @@ Click **Settings…** (the gear at the end of the main bar), or press **Ctrl+, (
 
 With both on and the capture key, a screenshot is one key, one drag or window click, and a paste. With **Wait after pick · Off**, releasing the gesture takes the picture.
 
-- **Captures to keep.** Choose **Off** or a whole number from 1 to 100; it starts at 12. Use the arrows, or type a count and press **Return** or leave the field. If you choose a smaller number, Annotshot checks for older unedited captures to remove the next time it saves a new capture to **Recent captures**.
+- **Captures to keep.** Choose **Off** or a whole number from 1 to 100; it starts at 12. Use the arrows, or type a count and press **Return** or leave the field. The scroll wheel changes the count only while the field has focus. If you choose a smaller number, Annotshot checks for older unedited captures to remove the next time it saves a new capture to **Recent captures**.
 
 **Look — Themes.** One pull-down, **Theme**, with three looks; the one you pick shows at once on the whole app (the editor, Settings, About, Help and the Recent pane) and is kept for next time. Your pictures, shapes and text, and every picture you save or copy, look the same in all three.
 

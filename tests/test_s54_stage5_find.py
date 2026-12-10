@@ -14,6 +14,7 @@ from annotshot import recent
 from annotshot.mainwindow import MainWindow
 from annotshot.scene import Document, LEGACY_FORMATS
 from test_s3b2 import picture
+from test_s54_stage3_count import symlink
 
 
 SCOPE = 'Search words you typed in Text or Callout.'
@@ -24,7 +25,7 @@ def settle(qapp, pane=None):
     deadline = time.monotonic() + 5
     while True:
         qapp.processEvents()
-        if pane is None or not pane.find_pending():
+        if pane is None or (not pane.find_pending() and not pane._preview_queue):
             qapp.processEvents()
             return
         assert time.monotonic() < deadline, 'Find did not settle in 5 seconds'
@@ -135,6 +136,7 @@ def test_r26_hundred_mixed_metadata_only_and_legacy(window, qapp, monkeypatch):
     expected_set = set(expected)
     # Compare the corrupt-base fallback with the ordinary full-list road.
     fallbacks = {path: preview(Path(path)) for path in expected}
+    settle(qapp, pane)   # finish the ordinary cold previews before the Find spy
     pane._thumbs.clear()
     def match(*args):
         matching.active = True
@@ -465,7 +467,7 @@ def test_r15_unreadable_only_clear_count_and_menu_order(window, qapp, monkeypatc
     assert not any(menu[i].isEnabled() for i in (0, 1, 4)) and menu[2].isEnabled() and menu[-1].isEnabled()
     asked = []
     monkeypatch.setattr(recent.QMessageBox, 'question', lambda *a: asked.append(a[2]) or QMessageBox.Yes)
-    assert p.clear() and 'all 1' in asked[0] and not bad.exists()
+    assert p.clear() and '1 capture' in asked[0] and 'captures outside' not in asked[0] and not bad.exists()
     assert not p.menu_for(None).actions()[-1].isEnabled()
 
 
@@ -518,7 +520,7 @@ def test_r26_r30_case_names_mixed_suffix_outside_link(window, qapp, monkeypatch,
     outside.write_bytes(editable.read_bytes())
     outside_bytes = outside.read_bytes()
     link = folder / 'outside.annotshot'
-    link.symlink_to(outside)
+    symlink(link, outside)
     p = window.recent
     p.refresh()
     assert query(window, qapp, 'needle') == [str(png)]

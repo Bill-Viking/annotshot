@@ -2,6 +2,7 @@
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 import subprocess
 import sys
 import queue
@@ -38,6 +39,23 @@ def deny_creation(monkeypatch, predicate, message='record creation denied'):
             raise PermissionError(message)
         return original(self, name, *args, **kwargs)
     monkeypatch.setattr(owner, 'create', create)
+
+
+def overwrite_existing(path, data):
+    """Corrupt an existing private file without CREATE_ALWAYS on Windows.
+
+    Hidden files reject the wb/create flags on Windows. Opening r+b keeps
+    the same identity and attributes, so the intended torn bytes are tested.
+    """
+    before = path.stat()
+    with path.open('r+b') as out:
+        out.write(data)
+        out.truncate()
+    after = path.stat()
+    assert (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino)
+    if os.name == 'nt':
+        assert after.st_file_attributes == before.st_file_attributes
+    assert path.read_bytes() == data
 
 
 def symlink(path, target, *, directory=False):
@@ -662,6 +680,15 @@ def test_s57_linked_root_never_touches_target(tmp_path, root_kind, operation):
     path = root / '2021-01-01T00-00-00-000.png'
     if root_kind == 'exchanged':
         path = store.reserve()
+        if recent._HOST_WINDOWS:
+            # A live Windows reservation pins the directory itself. Prove
+            # that protection, then use the stale path after releasing it.
+            try:
+                with pytest.raises(PermissionError) as locked:
+                    root.rename(tmp_path / 'retired')
+                assert locked.value.winerror == 32
+            finally:
+                store.release(path)
         root.rename(tmp_path / 'retired')
     symlink(root, outside if root_kind != 'dangling' else tmp_path / 'absent', directory=True)
     if operation == 'prune':
@@ -773,7 +800,7 @@ def test_s57_expiry_wins_editor_cannot_attach(w):
             p.communicate(timeout=5)
 
 
-def test_s57_marker_failure_claim_survives_process_death(w):
+def test_s57_marker_failure_claim_ends_with_its_process(w):
     store = w.recent_store
     victim, control = proven(store, 2)
     original = victim.read_bytes()
@@ -812,7 +839,8 @@ assert bounded_line(sys.stdin).strip() == 'GO'
         p.kill()
         p.communicate(timeout=5)
         peer("file('2022-01-01T00:00:00.000', 1)", store.folder)
-        assert victim.read_bytes() == original
+        assert not victim.exists()
+        assert not list(store.folder.glob('.*.claim-v1'))
         assert not (store.folder / '2021-01-01T00-00-00-000.png').exists()
     finally:
         if p.poll() is None:
@@ -1260,11 +1288,10 @@ def test_fix3_one_editor_two_queued_generations_chain(w, qapp, monkeypatch):
     settle(qapp)
     assert w.doc.path and w.doc.undo_stack.isClean()
     import stat
-    from annotshot.scene import _NEW_FILE_MODE
     if recent._HOST_WINDOWS:
         assert png.with_suffix('.annotshot').stat().st_mode & stat.S_IWRITE
     else:
-        assert stat.S_IMODE(png.with_suffix('.annotshot').stat().st_mode) == _NEW_FILE_MODE
+        assert stat.S_IMODE(png.with_suffix('.annotshot').stat().st_mode) == 0o600
     assert not list(png.parent.glob('.annotshot-stage-*'))
 
 

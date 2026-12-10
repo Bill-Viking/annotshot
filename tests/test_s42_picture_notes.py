@@ -372,8 +372,8 @@ def test_note4_completion_and_miss(window, tool, click):
     gesture(w, b=None if click else (220, 130))
     success = not click or tool in (Tool.TEXT, Tool.CALLOUT)
     assert len(w.doc.annotation_items()) == int(success)
-    assert w.view.tool is (Tool.SELECT if success else tool)
-    assert w.tool_actions[Tool.SELECT if success else tool].isChecked()
+    assert w.view.tool is tool
+    assert w.tool_actions[tool].isChecked()
     cursor_shape = w.view.viewport().cursor().shape()
     assert w.doc.undo_stack.count() == int(success)
     assert settings(w) == saved
@@ -387,10 +387,10 @@ def test_note4_completion_and_miss(window, tool, click):
             w.escape()
             assert not w.doc.is_editing()
             assert item.props['text'] == 'first character'
-    expected_cursor = Qt.ArrowCursor if success else Qt.CrossCursor
+    expected_cursor = Qt.IBeamCursor if tool is Tool.TEXT else Qt.CrossCursor
     if (tool in (Tool.TEXT, Tool.CALLOUT)
-            and cursor_shape == Qt.IBeamCursor and expected_cursor == Qt.ArrowCursor):
-        raise KnownEditingCursor("offscreen text editing reports IBeam instead of Arrow")
+            and cursor_shape == Qt.IBeamCursor and expected_cursor == Qt.CrossCursor):
+        raise KnownEditingCursor("offscreen text editing reports IBeam instead of Cross")
     assert cursor_shape == expected_cursor
 
 
@@ -400,7 +400,8 @@ def test_note4_three_rectangles_then_move(window):
     for i in range(3):
         placed(w, Tool.RECT)
         assert len(w.doc.annotation_items()) == i + 1
-        assert w.view.tool is Tool.SELECT and w.tool_actions[Tool.SELECT].isChecked()
+        assert w.view.tool is Tool.RECT and w.tool_actions[Tool.RECT].isChecked()
+    w.tool_actions[Tool.SELECT].trigger()
     item = w.doc.selected()[0]
     before, count = item.geom(), w.doc.undo_stack.count()
     gesture(w, (100, 85), (125, 100))
@@ -415,6 +416,7 @@ def test_note4_three_rectangles_then_move(window):
 def test_note4_select_hover_and_press_same_target(window, covered):
     w, v = window, window.view
     rear = placed(w, Tool.RECT)
+    pick(w, Tool.SELECT)
     front = RectItem()
     front.set_geom((190 if covered else 300, 100, 100, 90))
     w.doc.add_items([front])

@@ -243,8 +243,13 @@ def test_launch_is_welcome_and_never_reopens_recent_current(welcome_window, whit
     from annotshot.mainwindow import MainWindow, CURRENT_KEY
     from annotshot.scene import Document
     path = welcome_window.recent_store.reserve()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    white.save(str(path))
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        assert white.save(str(path))
+    finally:
+        # This fixture writes a plain PNG without the normal filing worker.
+        # Finish its reservation while the temporary folder still exists.
+        welcome_window.recent_store.release(path)
     welcome_window.settings.setValue(CURRENT_KEY, str(path))
     again = MainWindow()
     try:

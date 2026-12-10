@@ -10,6 +10,9 @@ for the SVG icons) are collected by PyInstaller's own PySide6 hooks.
 import os
 import re
 import sys
+import tempfile
+import time
+from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_data_files, copy_metadata
 
@@ -29,6 +32,19 @@ datas = [
     (at("annotshot.ico"), "."),
     (at("icon.png"), "."),
 ]
+# One UTC epoch per build, never a source member or a runtime write. The
+# default PyInstaller workpath is in the checkout; keep generated metadata
+# outside it, using a private directory even for concurrent same-version builds.
+stamp_parent = Path(workpath).resolve()
+if stamp_parent.is_relative_to(Path(ROOT).resolve()):
+    stamp_parent = Path(tempfile.gettempdir()).resolve()
+if stamp_parent.is_relative_to(Path(ROOT).resolve()):
+    raise RuntimeError("build stamp storage must be outside the checkout")
+stamp_parent.mkdir(parents=True, exist_ok=True)
+_stamp_dir = tempfile.TemporaryDirectory(prefix="annotshot-build-", dir=stamp_parent)
+build_stamp = Path(_stamp_dir.name) / "annotshot-build.txt"
+build_stamp.write_text(f"{int(time.time())}\n", encoding="ascii")
+datas.append((str(build_stamp), "."))
 # The Word / PowerPoint libraries open their own blank document and
 # presentation (and their default XML parts) from package data files.
 datas += collect_data_files("docx") + collect_data_files("pptx")
@@ -86,6 +102,8 @@ a = Analysis(
     excludes=["tkinter", "pytest"],
     noarchive=False,
 )
+if not any(entry[0] == "annotshot-build.txt" for entry in a.datas):
+    raise RuntimeError("build stamp was not bundled by Analysis")
 pyz = PYZ(a.pure)
 
 exe = EXE(
