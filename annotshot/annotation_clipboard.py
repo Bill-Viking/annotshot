@@ -18,6 +18,7 @@ Design, in one place:
 from __future__ import annotations
 
 import atexit
+import ctypes
 import json
 import math
 import uuid
@@ -42,6 +43,28 @@ class CopyRefused(Exception):
 
 class BadSnapshot(Exception):
     """The kept snapshot could not be rebuilt (never partially pasted)."""
+
+
+def change_number() -> int | None:
+    """Detect a newer copy without reading or retaining the user's data.
+
+    Qt's dataChanged can arrive after a synchronous render or an app switch.
+    Also check the native counter on Windows and Mac. On other platforms
+    use the Qt signal alone. A failed native check disables the first copy.
+    """
+    platform = QApplication.platformName()
+    try:
+        if platform == "windows":
+            sequence = ctypes.windll.user32.GetClipboardSequenceNumber
+            sequence.argtypes = []
+            sequence.restype = ctypes.c_uint32
+            return sequence() or None
+        if platform == "cocoa":
+            from .macos import pasteboard_change_count
+            return pasteboard_change_count()
+    except (AttributeError, OSError, ctypes.ArgumentError):
+        return None
+    return 0
 
 
 def same_pixels(picture, expected: QImage) -> bool:

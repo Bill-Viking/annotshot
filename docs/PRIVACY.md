@@ -4,7 +4,23 @@ Annotshot captures and edits pictures on your computer. The app has no upload fe
 
 ### When Annotshot captures
 
-A capture starts when you use a capture button, tray command or keyboard shortcut. Keeping Annotshot running after you close its window lets you start another capture. Leaving it running does not start a capture by itself.
+For ordinary editing, a capture starts when you use a capture button, tray command or keyboard shortcut. Keeping Annotshot running after you close its window lets you start another capture. Leaving it running does not start a capture by itself.
+
+### When you use an AI assistant
+
+Assistant commands and assistant screen capture start off. You can use the editor without either. In **Settings… → AI assistants** you can install instructions for a local assistant. The instructions describe the app and how to run it. Installing them gives the assistant no new system permissions.
+
+When you turn on commands, local programs that can run Annotshot can ask it to read a named PNG or saved project and return a preview, the words in the annotations and an edited copy. The switch applies to all such callers. A program can also check the app version and whether commands and capture are enabled. With commands off, Annotshot still reads the request file and writes a small status or refusal receipt beside it.
+
+Assistant screen capture has a separate switch. The window list stays on your computer. On macOS 14 or later, an assistant can suggest a window by app name and title. You can confirm it or make your own selection.
+
+On Windows and macOS 14 or later, **Whole window** starts selected. It previews one window in memory, including parts hidden behind other windows. Hovering can reveal that content on your display. With **Part of one window**, you draw on the frozen window alone, including any previously hidden parts. Only the cropped area is saved, even in the editable file.
+
+With **Part of the screen**, anything visible over that area is included. This is the only assistant capture mode on Linux and older Macs. On Linux, use X11 for screen capture. Review the picture and destination before sharing. Only the picture you approve goes to the request folder. Cancel or let the request expire to return no picture.
+
+The assistant command does not add pictures to Recent or copy them to the clipboard. The request folder can hold file paths, note text, previews and editable originals. An interrupted write can leave partial results there. These files have no automatic expiry. Keep the folder private and outside shared or synced folders. Remove it when you have saved what you need.
+
+**Your assistant has its own privacy rules.** It may send pictures and text to its provider or retain them in chat history. Check those rules before giving it access. Turning off commands or removing the instructions leaves existing files and conversations in place.
 
 ### Where pictures are kept
 
@@ -24,7 +40,7 @@ On macOS, Show in folder opens the folder containing the capture.
 
 ### What goes on the clipboard
 
-By default, Annotshot also copies each capture to the clipboard so you can paste it. As you edit, Annotshot updates that picture while it still owns the clipboard. Copying something in another app stops those updates for that picture. Clipboard history or sync services on your device may retain earlier copies. To stop automatic copying, turn off **Copy to the clipboard right after each capture** in **Settings… → Capture**. You can still choose **Copy image** when you want to paste a marked picture.
+By default, Annotshot also copies each capture to the clipboard so you can paste it. Opening a saved picture or a recent capture leaves the clipboard alone. The first edit copies the whole marked picture, replacing what was on the clipboard when you opened it. If you copy something else after opening, even before the first edit, Annotshot leaves that copy alone. Choose **Copy image** to resume automatic updates. Clipboard history or sync services on your device may retain earlier copies. To stop automatic copying, turn off **Copy to the clipboard right after each capture** in **Settings… → Capture**. You can still choose **Copy image** when you want to paste a marked picture.
 
 The normal Copy shortcut puts the **whole screenshot**, including all its marks, on the system clipboard when you are working on the picture. If you selected marks with Select, Annotshot also keeps those marks editable in memory for pasting within the same session. While typing, Copy works on the selected words.
 
@@ -35,5 +51,7 @@ To share only the selected marks, right-click and choose **Copy objects**. With 
 On Windows, the checkbox controls the clipboard copy and **Captures to keep** controls the saved copy. They work separately.
 
 ### When you open a web page
+
+In the Windows Store edition, **Quit & Open Microsoft Store** asks Windows to open Annotshot’s product page. The request includes only the Store product ID. Your pictures, notes and file paths stay out of the request.
 
 Annotshot has no automatic update check, usage reporting or remote crash reporting. When you choose **Send feedback…**, Annotshot shows a box with our address and two lines naming the Annotshot version and your system. Annotshot sends nothing. **Write an email** asks your system to open your mail program with the address, a subject and those two lines filled in; you read and send the message yourself. When you choose **Open on GitHub**, Annotshot asks your system to open a GitHub page. It does not attach your screenshot.

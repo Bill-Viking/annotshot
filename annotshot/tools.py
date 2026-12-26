@@ -6,7 +6,7 @@ from enum import Enum
 from PySide6.QtCore import QPointF, QRectF
 
 from .items import (MIN_SIZE, ArrowItem, BaseItem, CalloutItem, EllipseItem,
-                    HighlightItem, PenItem, RectItem, TextBoxItem)
+                    HighlightItem, MagnifyItem, PenItem, RectItem, TextBoxItem)
 
 MIN_DRAG = 4                 # view px a press must travel to count as a drag
 TEXT_CLICK_SIZE = (300, 44)  # a text box made by a plain click
@@ -22,12 +22,14 @@ class Tool(Enum):
     ARROW = "Arrow"
     HIGHLIGHT = "Highlight"
     PEN = "Pen"
+    MAGNIFY = "Magnify"
     CROP = "Crop"
 
 
 ITEM_FOR_TOOL: dict[Tool, type[BaseItem]] = {
     Tool.TEXT: TextBoxItem, Tool.CALLOUT: CalloutItem, Tool.RECT: RectItem, Tool.ELLIPSE: EllipseItem,
-    Tool.ARROW: ArrowItem, Tool.HIGHLIGHT: HighlightItem, Tool.PEN: PenItem}
+    Tool.ARROW: ArrowItem, Tool.HIGHLIGHT: HighlightItem, Tool.PEN: PenItem,
+    Tool.MAGNIFY: MagnifyItem}
 
 
 def make_item(tool: Tool) -> BaseItem:

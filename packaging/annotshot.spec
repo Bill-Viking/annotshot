@@ -90,10 +90,17 @@ elif sys.platform == "darwin":
 else:
     icon = None                             # Linux executables carry no icon
 
+binaries = []
+if sys.platform == "darwin":
+    import subprocess
+    subprocess.run([sys.executable, at("packaging", "build-window.py"), _stamp_dir.name],
+                   check=True)
+    binaries.append((os.path.join(_stamp_dir.name, "libAnnotshotWindow.dylib"), "."))
+
 a = Analysis(
     [at("packaging", "annotshot_entry.py")],
     pathex=[ROOT],
-    binaries=[],
+    binaries=binaries,
     datas=datas,
     hiddenimports=["PySide6.QtSvg"],
     hookspath=[],

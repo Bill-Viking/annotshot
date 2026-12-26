@@ -185,7 +185,6 @@ def test_ordinary_traversal_and_modifiers_do_not_edit(rig, case, row, gesture):
     s33.visit(rig, w, action)
 
 
-@WINDOWS_KNOWN
 def test_full_shortcuts_walk(rig, case):
     w = s33.setup(rig, case)
     call_start = len(rig.backend.calls)
@@ -269,11 +268,43 @@ def test_capture_F8_AltY_and_escape_mid_draft(rig, case):
     s33.visit(rig, w, action)
 
 
-@WINDOWS_KNOWN
-def test_T1_walk_in_view(rig, case, record_property):
+def test_tab_leaves_room_for_hint_without_scrolling_on_click(rig, case):
     w = s33.setup(rig, case)
     def action(page):
-        assert page.size().width() == 520 and page.size().height() == 640
+        page.resize(520, 655)
+        rig.qapp.processEvents()
+        bar = page.key_scroll.verticalScrollBar()
+        field = page.edits['copy']
+        assert in_view(page, field)
+        before = bar.value()
+        QTest.mouseClick(field, Qt.LeftButton)
+        rig.qapp.processEvents()
+        assert bar.value() == before
+        place(rig, page.tabs.tabBar())
+        pen = page.edits['pen']
+        for _ in range(160):
+            key(rig, 'keyClick', Qt.Key_Tab)
+            if pen.hasFocus():
+                break
+        assert pen.hasFocus()
+        key(rig, 'keyPress', Qt.Key_Control)
+        try:
+            guide = page._guides[pen]
+            assert guide.isVisible() and in_view(page, guide)
+            assert in_view(page, pen)
+        finally:
+            key(rig, 'keyRelease', Qt.Key_Control)
+    s33.visit(rig, w, action)
+
+
+@pytest.mark.parametrize("height", [None, 600, 666], ids=["default", "short", "pen-edge"])
+def test_T1_walk_in_view(rig, case, record_property, height):
+    w = s33.setup(rig, case)
+    def action(page):
+        assert page.width() == 520 and 420 <= page.height() <= 720
+        if height:
+            page.resize(520, height)
+            rig.qapp.processEvents()
         place(rig, page.tabs.tabBar())
         controls = [QApplication.focusWidget()]
         for _ in range(160):
@@ -342,7 +373,7 @@ def held_on_entry(rig):
 
 def ctrl_cycle(rig, page, mode):
     indices = []
-    for _ in range(8):
+    for _ in range(2 * page.tabs.count()):
         if mode == 'held_on_entry':
             held_on_entry(rig)
         else:
@@ -368,7 +399,7 @@ def test_T3_ctrl_cycle_rows(rig, case, row, mode, record_property):
         indices = ctrl_cycle(rig, page, mode)
         record_property('s36', json.dumps({'tabs': indices,
                         'calls': {k: len(v) for k, v in calls.items()}}))
-        assert indices == [2, 3, 0, 1, 2, 3, 0, 1]
+        assert indices == [2, 3, 4, 0, 1] * 2
         assert calls == {'set_shortcut': [], 'set_hotkey': []}
         assert (snapshot(rig, w, page, call_start),
                 {k: a.shortcut() for k, a in w.shortcut_actions.items()},
@@ -402,7 +433,7 @@ def test_T4_ctrl_cycle_capture(rig, case, mode, record_property):
         indices = ctrl_cycle(rig, page, mode)
         record_property('s36', json.dumps({'tabs': indices,
                         'calls': {k: len(v) for k, v in calls.items()}}))
-        assert indices == [2, 3, 0, 1, 2, 3, 0, 1]
+        assert indices == [2, 3, 4, 0, 1] * 2
         assert calls == {'set_shortcut': [], 'set_hotkey': []}
         assert snapshot(rig, w, page, call_start) == before
         assert page.hotkey_edit.keySequence() == w.hotkey_sequence()

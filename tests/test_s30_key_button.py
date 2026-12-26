@@ -495,6 +495,18 @@ def test_row_08_first_chord_swaps(rig, entry):
     surfaces(rig, w, key=rig.y)
 
 
+def test_rejected_windows_change_reports_the_error_and_the_working_key(rig):
+    w = ready(rig)
+    before = saved(w)
+    failure = f"Windows could not set {rig.y} (error 5). {hotkey.WINDOWS_RETRY}"
+    rig.monkeypatch.setattr(rig.backend, "register", lambda self, seq: failure)
+    reason = f"Windows could not set {rig.y} (error 5). Still using {rig.d}."
+    assert w.set_hotkey(QKeySequence(Y), False) == reason
+    assert saved(w) == before
+    assert list(rig.backend.held.values()) == [rig.default_sequence]
+    surfaces(rig, w, line=reason, message=reason, status=error(reason))
+
+
 @pytest.mark.parametrize("entry", ["recorder", "settings"])
 def test_row_09_refused_change_keeps_old(rig, entry):
     w = ready(rig)

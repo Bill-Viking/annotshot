@@ -98,11 +98,13 @@ def test_copy_group_then_copy_image_and_reopen(editor, white, tmp_path):
     vp = w.view.viewport()
     w.tool_actions[Tool.ARROW].trigger()
     gesture(w, (25, 30), (125, 60))
+    w.tool_actions[Tool.ARROW].trigger()
     gesture(w, (25, 95), (125, 140))
-    assert w.tool_actions[Tool.ARROW].isChecked()
+    assert w.tool_actions[Tool.SELECT].isChecked()
     w.tool_actions[Tool.TEXT].trigger()
     gesture(w, (170, 35))
     QTest.keyClicks(vp, "Click")
+    w.tool_actions[Tool.TEXT].trigger()
     gesture(w, (175, 160), (380, 230))
     QTest.keyClicks(vp, "Drag")
     w.tool_actions[Tool.SELECT].trigger()
@@ -166,6 +168,7 @@ def test_rectangle_paste_outside_matches_copy_image(editor, white, leave, copy):
     QApplication.processEvents()
     w.tool_actions[Tool.ARROW].trigger()
     gesture(w, (20, 20), (130, 120))
+    w.tool_actions[Tool.ARROW].trigger()
     gesture(w, (200, 140), (340, 200))
     w.tool_actions[Tool.RECT].trigger()
     gesture(w, (250, 50), (420, 160))
@@ -203,24 +206,29 @@ def test_rectangle_paste_outside_matches_copy_image(editor, white, leave, copy):
         assert first == rgb(QApplication.clipboard().image())
 
 
-def test_copy_after_drawing_in_select_also_keeps_editable_marks(editor, white):
+def test_copy_after_drawing_in_select_also_keeps_editable_marks(editor, white, monkeypatch):
     w = editor
     w.set_capture_count(0)
     w._capture_done(CaptureResult(white))
     w.tool_actions[Tool.ARROW].trigger()
     gesture(w, (35, 40), (130, 70))
-    assert w.doc.selected()
+    assert w.view.tool is Tool.SELECT and w.doc.selected()
     w.showNormal()
     w.activateWindow()
     w.view.setFocus()
     QApplication.processEvents()
     QTest.keyClick(w.view.viewport(), Qt.Key_C, Qt.ControlModifier)
-    assert not w.doc.undo_stack.needs_save()
+    assert w.doc.undo_stack.needs_save() and w.a_paste.isEnabled()
     assert w._clipboard_still_ours()
     assert rgb(QApplication.clipboard().image()) == rgb(w.doc.render_image())
-    w.tool_actions[Tool.SELECT].trigger()
-    QTest.keyClick(w.view.viewport(), Qt.Key_C, Qt.ControlModifier)
-    assert w._clipboard_still_ours() and w.a_paste.isEnabled()
+    # A copy of editable marks is not consent to discard the only project.
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Cancel)
+    original = w.doc
+    w.clear_picture()
+    assert w.doc is original and len(w.doc.annotation_items()) == 1
+    w.copy_image()
+    assert not w.doc.undo_stack.needs_save() and w.maybe_discard()
+    assert w._clipboard_still_ours()
     assert rgb(QApplication.clipboard().image()) == rgb(w.doc.render_image())
 
 
@@ -235,7 +243,9 @@ def test_click_existing_words_and_empty_space_in_same_box(editor, white):
     QTest.keyClicks(w.view.viewport(), " line")
     w._copy_on_inactive(Qt.ApplicationInactive)
     assert not w.doc.is_editing()
+    w.tool_actions[Tool.TEXT].trigger()
     gesture(w, (60, 65))
+    assert w.view.tool is Tool.SELECT and w.doc.is_editing()
     QTest.keyClicks(w.view.viewport(), "X")
     w.escape()
     item, = w.doc.annotation_items()

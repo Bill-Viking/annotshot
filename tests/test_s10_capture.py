@@ -420,7 +420,7 @@ def test_mac_window_list_parser_filters_own_process_and_layers_preserving_z_orde
     monkeypatch.setattr(macos, "IS_MAC", True)
     rows = [mac_row(kCGWindowLayer=3), mac_row(kCGWindowOwnerPID=os.getpid()),
             mac_row(), mac_row(kCGWindowNumber=43, kCGWindowName="")]
-    monkeypatch.setattr(macos, "_window_info", lambda: rows)
+    monkeypatch.setattr(macos, "_window_info", lambda include_covers: rows)
     windows = macos.list_windows()
     assert [w.hwnd for w in windows] == [42, 43]
     assert [w.title for w in windows] == ["Player — Movie", "Player"]
@@ -432,13 +432,13 @@ def test_mac_window_list_parser_filters_own_process_and_layers_preserving_z_orde
 def test_malformed_mac_window_dictionary_list_returns_empty(monkeypatch, rows):
     from annotshot import macos
     monkeypatch.setattr(macos, "IS_MAC", True)
-    monkeypatch.setattr(macos, "_window_info", lambda: rows)
+    monkeypatch.setattr(macos, "_window_info", lambda include_covers: rows)
     assert macos.list_windows() == []
 
 
 def test_mac_window_enumeration_failure_and_off_mac_return_empty(monkeypatch):
     from annotshot import macos
-    def broken():
+    def broken(include_covers):
         raise OSError("No CoreGraphics")
     monkeypatch.setattr(macos, "_window_info", broken)
     monkeypatch.setattr(macos, "IS_MAC", True)
@@ -479,6 +479,24 @@ def test_windows_default_space_native_registration(qapp, monkeypatch):
     assert user.RegisterHotKey.calls == [(None, win._id, 0x4003, 0x20)]
     win.unregister()
     assert user.UnregisterHotKey.calls == [(None, win._id)]
+
+
+@pytest.mark.parametrize("code", [1409, 5, 0])
+def test_windows_hotkey_failure_reports_only_a_known_conflict_as_taken(qapp, monkeypatch, code):
+    from annotshot import hotkey
+    user = SimpleNamespace(RegisterHotKey=NativeFunction(lambda *args: 0),
+                           UnregisterHotKey=NativeFunction(lambda *args: 1))
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *a, **k: user, raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: code, raising=False)
+    win = hotkey.WinBackend(lambda: None)
+    seq = QKeySequence(hotkey.default_for_platform("win32"))
+    result = win.register(seq)
+    assert not win._installed and not win._on
+    if code == 1409:
+        assert result == hotkey.TAKEN.format(key=hotkey.key_words(seq))
+    else:
+        assert "taken" not in result and "Windows could not set" in result
+        assert ("error 5" in result) == bool(code)
 
 
 def test_mac_default_space_native_registration(qapp, monkeypatch):
@@ -546,9 +564,13 @@ def test_native_mac_list_uses_onscreen_flags_cg_bounds_and_releases_array(monkey
            "kCGWindowBounds": pointer({"X": -100, "Y": 50, "Width": 400, "Height": 200}),
            "kCGWindowOwnerName": pointer("Player"),
            "kCGWindowName": pointer("Movie")}
-    array = pointer([pointer(row)])
-    kinds = {list: 1, dict: 2, int: 3, str: 4}
+    native_rows = [pointer(row)]
+    array = pointer(native_rows)
+    kinds = {list: 1, dict: 2, int: 3, float: 3, str: 4}
     def number(ref, kind, out):
+        if kind == 13:
+            ctypes.cast(out, ctypes.POINTER(ctypes.c_double))[0] = values[ref]
+            return True
         assert kind == 4
         ctypes.cast(out, ctypes.POINTER(ctypes.c_int64))[0] = values[ref]
         return True
@@ -587,10 +609,23 @@ def test_native_mac_list_uses_onscreen_flags_cg_bounds_and_releases_array(monkey
     assert cg.CGWindowListCopyWindowInfo.calls == [(17, 0)]
     assert len(cg.CGRectMakeWithDictionaryRepresentation.calls) == 1
     assert cf.CFRelease.calls == [(array,)]
+
+    # Cover geometry counts even without an alpha value. A fully transparent
+    # surface is skipped, and no title is requested for either surface.
+    overlay = dict(row, kCGWindowLayer=pointer(8), kCGWindowNumber=pointer(43))
+    invisible = dict(overlay, kCGWindowNumber=pointer(44), kCGWindowAlpha=pointer(0.0))
+    covers = [pointer(overlay), pointer(invisible)]
+    native_rows[:0] = covers
+    windows = macos.list_windows(include_covers=True)
+    assert [(w.hwnd, w.title) for w in windows] == [(43, ""), (42, "Player — Movie")]
+    assert cg.CGWindowListCopyWindowInfo.calls[-1] == (1, 0)
+    assert not any(ref in covers and key in ("kCGWindowOwnerName", "kCGWindowName")
+                   for ref, key in cf.CFDictionaryGetValue.calls)
+
     # A malformed native dictionary is rejected, and the retained array freed.
     del row["kCGWindowBounds"]
     assert macos.list_windows() == []
-    assert cf.CFRelease.calls == [(array,), (array,)]
+    assert cf.CFRelease.calls == [(array,)] * 3
 
 
 @pytest.mark.parametrize("theme_name", ["Light", "Dark", "Retro"])

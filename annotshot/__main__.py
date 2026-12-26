@@ -1,6 +1,7 @@
 """`python -m annotshot` starts the app.
 
     --version   print the version and exit 0
+    --agent FILE  run one local JSON request and write a separate result
     --check     headless self-check: build the QApplication and the main
                 window offscreen (never shown), save a small picture as Word
                 and PowerPoint and re-open both; find the user manual that
@@ -246,6 +247,11 @@ def check() -> int:
         from annotshot.typefaces import check_fonts
         _say(f"font OK ({', '.join(check_fonts())})")
         if getattr(sys, "frozen", False):
+            from annotshot import macos
+            if macos.supports_window_reader():
+                if macos._window_library() is None:
+                    raise RuntimeError("Cannot load the bundled libAnnotshotWindow.dylib window reader")
+                _say("Window reader OK (libAnnotshotWindow.dylib loaded)")
             from annotshot.help import build_stamp
             stamp = build_stamp()
             if not stamp.strip():
@@ -264,6 +270,11 @@ def check() -> int:
 
 
 def run(argv: list[str]) -> int:
+    if "--agent" in argv:
+        if len(argv) != 2 or argv[0] != "--agent":
+            return 2
+        from .agent import run as agent_run
+        return agent_run(argv[1])
     if "--screen-permission" in argv:
         from annotshot.macos import screen_capture_state
         _say(screen_capture_state())

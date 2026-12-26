@@ -44,7 +44,7 @@ def test_main_window_builds_without_showing(window):
     for t in ("Capture", "Open…", "Save…", "Copy image", "Close picture", "Undo",
               "Redo",
               "Select", "Text", "Callout", "Rect", "Ellipse", "Arrow",
-              "Highlight", "Pen", "Crop", "Duplicate", "Front", "Back", "Delete"):
+              "Highlight", "Pen", "Magnify", "Crop", "Duplicate", "Front", "Back", "Delete"):
         assert t in texts
     assert window.a_copy.shortcut().toString() == "Ctrl+C"
     assert window.windowTitle() == "Annotshot — Untitled[*]"
@@ -75,8 +75,7 @@ def test_tool_drag_creates_one_item_then_move_is_one_step(window):
     assert rect.geom() == (round(p0.x()), round(p0.y()),
                            round(p1.x()) - round(p0.x()), round(p1.y()) - round(p0.y()))
     assert doc.undo_stack.count() == 1 and rect.isSelected()
-    assert view.tool is Tool.RECT and window.tool_actions[Tool.RECT].isChecked()
-    window.tool_actions[Tool.SELECT].trigger()
+    assert view.tool is Tool.SELECT and window.tool_actions[Tool.SELECT].isChecked()
     g = rect.geom()
     drag(view, QPoint(180, 150), QPoint(230, 170))         # move it
     assert doc.undo_stack.count() == 2
@@ -127,6 +126,7 @@ def test_the_property_strip_has_two_rows_and_named_fields(window):
     labels = {lab.text(): lab.buddy() for lab in strip.findChildren(QLabel)
               if lab.objectName() == "fieldLabel"}
     assert labels == {
+        "Magnification": window.cb_magnification,
         "Font": window.f_font, "Size": window.s_size,
         "Align": window.align_buttons["left"].parentWidget(),
         "Text colour": window.c_text, "Fill": window.c_fill,
@@ -356,7 +356,7 @@ def test_the_toolbars_are_two_rows_then_the_properties(window):
         "Undo", "Redo", "Settings…"]
     assert toolbar_texts(bars["tools"]) == [
         "Select", "Text", "Callout", "Rect", "Ellipse", "Arrow", "Highlight",
-        "Pen", "Crop", "<>", "Duplicate", "Front", "Back", "Delete"]
+        "Pen", "Magnify", "Crop", "<>", "Duplicate", "Front", "Back", "Delete"]
     (strip_action,) = bars["properties"].actions()  # the strip, one widget
     assert isinstance(bars["properties"].widgetForAction(strip_action),
                       QScrollArea)
@@ -554,7 +554,7 @@ def test_toolbar_actions_have_icons_and_labels(window):
             assert any(img.pixelColor(x, y).alpha() > 0
                        for x in range(img.width())
                        for y in range(img.height())), a.text()
-    assert len(seen) == 22 and set(seen) == set(TOOLBAR_ICONS)
+    assert len(seen) == 23 and set(seen) == set(TOOLBAR_ICONS)
     for key, b in window.align_buttons.items():
         assert (ICON_DIR / f"{ALIGN_ICONS[key]}.svg").is_file()
         assert not b.icon().isNull()
@@ -678,7 +678,7 @@ def test_the_save_actions_say_what_they_keep(window):
     assert mainwindow.OPEN_FILTER == "Annotshot editable (*.annotshot *.snagup)"
 
 
-def test_pen_tool_drag_draws_one_stroke_and_keeps_pen_active(window):
+def test_pen_tool_drag_draws_one_stroke_and_selects_the_stroke(window):
     """A drag with the Pen tool makes ONE pen stroke through the drag's
     points; completion selects; a drag under 4 px keeps Pen armed."""
     from annotshot.items import PenItem
@@ -699,10 +699,10 @@ def test_pen_tool_drag_draws_one_stroke_and_keeps_pen_active(window):
     s0, s1 = view.mapToScene(pts[0]), view.mapToScene(pts[-1])
     assert (round(first.x()), round(first.y())) == (round(s0.x()), round(s0.y()))
     assert (round(last.x()), round(last.y())) == (round(s1.x()), round(s1.y()))
-    assert doc.undo_stack.count() == 1 and not pen.isSelected()
+    assert doc.undo_stack.count() == 1 and pen.isSelected()
     assert doc.undo_stack.undoText() == "Add Pen stroke"
-    assert view.tool is Tool.PEN and window.tool_actions[Tool.PEN].isChecked()
-    assert not doc.selected()
+    assert view.tool is Tool.SELECT and window.tool_actions[Tool.SELECT].isChecked()
+    assert doc.selected() == [pen]
     window.tool_actions[Tool.PEN].trigger()
     assert window.sel_heading.text() == "New pen strokes"
     assert window.c_border.isEnabled() and window.s_width.isEnabled()

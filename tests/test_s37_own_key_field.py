@@ -515,7 +515,7 @@ def test_F22(rig, case):
     def action(page):
         controls=s35.order(rig,page)
         assert focus_chain(page)==controls
-        assert len(page.edits)==27
+        assert len(page.edits)==28 and "magnify" in page.edits
         for f in [*page.edits.values(),page.hotkey_edit]:
             assert isinstance(f,QLineEdit) and field_parts(f)[1].focusPolicy()==Qt.NoFocus
             assert field_parts(f)[1] not in controls and f in controls

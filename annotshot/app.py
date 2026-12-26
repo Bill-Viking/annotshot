@@ -106,9 +106,13 @@ class FileOpenFilter(QObject):
         self._window = window
 
     def eventFilter(self, obj, event) -> bool:
-        if event.type() == QEvent.Type.Quit and not self._window._quitting:
-            self._window.quit_app()
-            return True
+        if event.type() == QEvent.Type.Quit:
+            # A second Quit must not end the save prompt's nested event loop.
+            if self._window._close_in_progress:
+                return True
+            if not self._window._quitting:
+                self._window.quit_app()
+                return True
         if sys.platform == "darwin" and event.type() == QEvent.Type.ApplicationActivate:
             self._window._permission_tick()
             if not self._window.isVisible():
@@ -171,4 +175,18 @@ def main(argv=None) -> int:
             window.statusBar().showMessage(problem, 10000)
     window.show()
     window.apply_hotkey()           # the capture key, from anywhere
-    return app.exec()
+    result = app.exec()
+    # Only an explicit, accepted tray request may open the Store. Wait for the
+    # editor event loop to finish so the save prompt and the hotkey are gone.
+    if result == 0 and window.tray is not None and window.tray.store_requested:
+        from .help import open_url
+        from PySide6.QtWidgets import QMessageBox
+        try:
+            opened = open_url("ms-windows-store://pdp/?ProductId=9NTGM85RWL8M")
+        except (OSError, RuntimeError):
+            opened = False
+        if not opened:
+            QMessageBox.warning(None, "Annotshot", "Couldn’t open Microsoft Store. "
+                                "After Annotshot closes, open Microsoft Store, search for "
+                                "Annotshot and choose Update if offered.")
+    return result

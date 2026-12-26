@@ -43,9 +43,11 @@ WIN_KEYPAD = "Choose a digit above the letters. Annotshot reads keypad digits as
 RELEASE = "Could not release {key}. Try again."
 STILL_USING = "{new} is taken by the system or another app. Still using {old}."
 TAKEN = "{key} is taken by the system or another app; pick another key"
+WINDOWS_RETRY = "Try again or choose another key."
 
 HOTKEY_ID = 0xA57                    # our id for the one Windows hotkey
 WM_HOTKEY = 0x0312
+ERROR_HOTKEY_ALREADY_REGISTERED = 1409
 
 
 def combo(seq: QKeySequence):
@@ -198,13 +200,16 @@ class WinBackend:
             if app is not None:
                 app.installNativeEventFilter(self._filter)
                 self._installed = True
-        # ASSUMES: RegisterHotKey succeeds for a free key. Tested false: a
-        # refused key comes back as the TAKEN sentence (the fake backend).
+        # Read Windows' reason before Qt cleanup can change the last error.
         if not self._user32.RegisterHotKey(None, getattr(self, "_id", HOTKEY_ID), *c):
+            code = ctypes.get_last_error()
             if getattr(self, "_filter", None) is not None and self._installed:
                 QCoreApplication.instance().removeNativeEventFilter(self._filter)
                 self._installed = False
-            return TAKEN.format(key=key_words(seq))
+            if code == ERROR_HOTKEY_ALREADY_REGISTERED:
+                return TAKEN.format(key=key_words(seq))
+            detail = f" (error {code})" if code else ""
+            return f"Windows could not set {key_words(seq)}{detail}. {WINDOWS_RETRY}"
         self._on = True
         return None
 

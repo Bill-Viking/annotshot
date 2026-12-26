@@ -2,17 +2,29 @@
 
 # Annotshot
 
-Annotshot is a screenshot app for Windows, macOS and Linux with PowerPoint-style editing. Capture a region or a window, then edit it like a slide: text boxes with their own text color and background fill, arrows, shapes, highlights, crop and undo. Copy the image or save a PNG in one click, and save the project to keep editing later. You can also save straight into a Word document or a PowerPoint slide.
+Take a screenshot, point to a number and ask a question right on the chart. Paste the whole picture into a message. Find it later by searching **Recent** for words you added with **Text** or **Callout**.
+
+[Mac and Linux guide](docs/MAC-AND-LINUX.md) · [Windows guide](docs/QUICK-GUIDE.md) · [User manual](docs/USER-MANUAL.md) · [Privacy](docs/PRIVACY.md)
+
+## New in 0.4.7
+
+- **Make room for notes.** Draw past an edge and **Expand canvas…** lights up. Check the suggested margins and add space without shrinking the picture.
+- **Show a detail.** Choose **Magnify** and drag around a number. Keep the **3×** close-up or choose **1×** through **10×** under **Magnification**. Move the close-up wherever it reads best.
+- **Ask your assistant to mark a report.** [Try the sample chart](docs/MAC-AND-LINUX.md#try-the-sample-chart) with screenshot requests off. Open the editable result to move the box or change the question.
+
+Annotshot works offline without an account. Both assistant settings start off. Local commands let other programs on your computer work with picture files. New screenshot requests need a separate switch and your approval for each picture. Your assistant may send pictures and notes to its provider. [Set up an assistant](docs/USER-MANUAL.md#work-with-a-local-ai-assistant).
 
 ## Download the app
 
 <p>
-<a href="https://github.com/Bill-Viking/annotshot/releases/download/v0.4.6/Annotshot-0.4.6-setup.exe"><img src="https://img.shields.io/badge/Download%20for-Windows-2563EB?style=for-the-badge" alt="Download for Windows"></a>
-<a href="https://github.com/Bill-Viking/annotshot/releases/download/v0.4.6/Annotshot-0.4.6-macos.zip"><img src="https://img.shields.io/badge/Download%20for-macOS-2563EB?style=for-the-badge" alt="Download for macOS"></a>
-<a href="https://github.com/Bill-Viking/annotshot/releases/download/v0.4.6/Annotshot-0.4.6-linux.zip"><img src="https://img.shields.io/badge/Download%20for-Linux-2563EB?style=for-the-badge" alt="Download for Linux"></a>
+<a href="https://github.com/Bill-Viking/annotshot/releases/download/v0.4.7/Annotshot-0.4.7-setup.exe"><img src="https://img.shields.io/badge/Download%20for-Windows-2563EB?style=for-the-badge" alt="Download for Windows"></a>
+<a href="https://github.com/Bill-Viking/annotshot/releases/download/v0.4.7/Annotshot-0.4.7-macos.zip"><img src="https://img.shields.io/badge/Download%20for-macOS-2563EB?style=for-the-badge" alt="Download for macOS"></a>
+<a href="https://github.com/Bill-Viking/annotshot/releases/download/v0.4.7/Annotshot-0.4.7-linux.zip"><img src="https://img.shields.io/badge/Download%20for-Linux-2563EB?style=for-the-badge" alt="Download for Linux"></a>
 </p>
 
-Version 0.4.6. The Windows button downloads the installer; the macOS download is for Macs with Apple silicon (M1 or newer). Each button downloads one file into your **Downloads** folder. (The green **Code** button at the top of this page is the program's source code, not the app — you do not need it.)
+Version 0.4.7 · [Windows installer](#windows-10-and-11) · [Mac with Apple silicon](#macos) · [Linux with X11](#linux) · [Updating](#updating-to-a-new-version)
+
+The buttons download the app. **Code → Download ZIP** downloads the source code.
 
 ![Annotshot with a text box, an arrow, a highlight and a pen stroke](docs/screenshot.png)
 
@@ -24,8 +36,8 @@ For your own computer, choose the installer or the zip; for central deployment, 
 
 #### The installer — five steps
 
-1. **Download:** click **Download for Windows** above. `Annotshot-0.4.6-setup.exe` appears in your Downloads folder.
-2. **Run it:** open Downloads and double-click `Annotshot-0.4.6-setup.exe`. Windows may show a blue box, **Windows protected your PC**, because Annotshot’s publisher is new, even though the files are digitally signed to confirm who published them: if it appears, click **More info**, then **Run anyway**.
+1. **Download:** click **Download for Windows** above. `Annotshot-0.4.7-setup.exe` appears in your Downloads folder.
+2. **Run it:** open Downloads and double-click `Annotshot-0.4.7-setup.exe`. Windows may show a blue box, **Windows protected your PC**, because Annotshot’s publisher is new, even though the files are digitally signed to confirm who published them: if it appears, click **More info**, then **Run anyway**.
 
    <!-- picture: docs/windows-protected.png is captured on a Windows computer; when it exists, insert this line here: ![Windows protected your PC — click More info, then Run anyway](docs/windows-protected.png) -->
 3. **Next:** if it asks whether to install for you only or for all users, click **Install for me only** (no administrator is needed). Accept the licence and click **Next**.
@@ -34,8 +46,8 @@ For your own computer, choose the installer or the zip; for central deployment, 
 
 #### The zip — three steps
 
-1. **Download:** [`Annotshot-0.4.6-windows.zip`](https://github.com/Bill-Viking/annotshot/releases/download/v0.4.6/Annotshot-0.4.6-windows.zip) appears in your Downloads folder.
-2. **Unzip:** open Downloads, right-click `Annotshot-0.4.6-windows.zip`, choose **Extract All…**, then click **Extract**. A folder named `Annotshot-0.4.6-windows` opens, and inside it is a folder named `Annotshot`. That `Annotshot` folder is the app — keep it whole, and move it anywhere you like (for example into `C:\Program Files` or onto `D:\`).
+1. **Download:** [`Annotshot-0.4.7-windows.zip`](https://github.com/Bill-Viking/annotshot/releases/download/v0.4.7/Annotshot-0.4.7-windows.zip) appears in your Downloads folder.
+2. **Unzip:** open Downloads, right-click `Annotshot-0.4.7-windows.zip`, choose **Extract All…**, then click **Extract**. A folder named `Annotshot-0.4.7-windows` opens, and inside it is a folder named `Annotshot`. That `Annotshot` folder is the app — keep it whole, and move it anywhere you like (for example into `C:\Program Files` or onto `D:\`).
 3. **Start it:** open the `Annotshot` folder and double-click **Annotshot.exe** (the blue A). Windows may show a blue box, **Windows protected your PC**, because Annotshot’s publisher is new, even though the files are digitally signed to confirm who published them: if it appears, click **More info**, then **Run anyway**.
 
    <!-- picture: docs/windows-protected.png is captured on a Windows computer; when it exists, insert this line here: ![Windows protected your PC — click More info, then Run anyway](docs/windows-protected.png) -->
@@ -44,66 +56,60 @@ To start it from the Start menu next time: right-click **Annotshot.exe** → **P
 
 #### For IT departments: the MSI
 
-`Annotshot-0.4.6.msi` is a Windows Installer package for IT departments that install software centrally. It installs into **Program Files** for all users of the computer and registers the `.annotshot` file type for the whole machine. It is digitally signed, like the other Windows downloads.
+`Annotshot-0.4.7.msi` is a Windows Installer package for IT departments that install software centrally. It installs into **Program Files** for all users of the computer and registers the `.annotshot` file type for the whole machine. It is digitally signed, like the other Windows downloads.
 
-If you are installing for yourself, use `Annotshot-0.4.6-setup.exe` above.
+If you are installing for yourself, use `Annotshot-0.4.7-setup.exe` above.
 
 Download the MSI from the repository’s **Releases** page. The commands below install or remove Annotshot without showing an installer window. Silent installation was tested under the Windows SYSTEM account. Run each command from the folder containing the MSI.
 
 **Install:**
 
 ```
-msiexec /i Annotshot-0.4.6.msi /qn
+msiexec /i Annotshot-0.4.7.msi /qn
 ```
 
 **Remove:**
 
 ```
-msiexec /x Annotshot-0.4.6.msi /qn
+msiexec /x Annotshot-0.4.7.msi /qn
 ```
 
-### macOS — four steps
+### macOS
 
-The macOS app is for Macs with Apple silicon (M1 or newer); it does not run on a Mac with an Intel processor.
+1. On a Mac with Apple silicon (M1 or newer), open `Annotshot-0.4.7-macos.zip` in Downloads. Drag **Annotshot.app** into **Applications**.
+2. Open it from **Applications**. The app has an ad hoc signature and has not been notarized by Apple. If macOS cannot verify the developer, check that you trust the download before following [Apple’s Open Anyway instructions](https://support.apple.com/en-us/102445). Stop if macOS reports damage or malware.
+3. Click **Capture**. If prompted, allow Annotshot in **System Settings → Privacy & Security → Screen & System Audio Recording**. Quit and reopen Annotshot if asked.
 
-1. **Download:** click **Download for macOS** above. `Annotshot-0.4.6-macos.zip` appears in your Downloads folder.
-2. **Unzip and move:** open Downloads and double-click `Annotshot-0.4.6-macos.zip`. **Annotshot.app** (the blue A) appears next to it. Drag **Annotshot.app** into your **Applications** folder.
-3. **Tell macOS the app is safe:** Annotshot is not signed by Apple yet, so macOS refuses to open it until you clear its download flag. Open **Terminal** (press ⌘ Space, type `Terminal`, press Return), paste this line and press Return:
+**Already enabled, but capture fails or shows only wallpaper?** Quit Annotshot. In that list select Annotshot and click **−** to remove its permission entry. Click **+**, press **Command+Shift+G**, paste `/Applications/Annotshot.app` and press **Return**. Click **Open**, switch it on and launch Annotshot from **Applications**. [Step-by-step Mac help](docs/MAC-AND-LINUX.md#mac).
 
-   ```
-   xattr -cr /Applications/Annotshot.app
-   ```
+### Linux
 
-4. **Start it:** open **Applications** and double-click **Annotshot**. The first time you click **Capture**, macOS asks to let Annotshot record your screen — click **Allow**. If a capture shows only your wallpaper and no windows, open **System Settings → Privacy & Security → Screen & System Audio Recording**, switch Annotshot on, quit Annotshot and start it again.
+1. Extract `Annotshot-0.4.7-linux.zip` into a fresh folder. Keep the files inside **Annotshot** together.
+2. Open a terminal inside **Annotshot** and run `./Annotshot`. If you see “Permission denied”, run `chmod +x ./Annotshot` once and try again.
+3. Use **X11 (Xorg)** for screen capture. On Wayland the result can be blank. You can still open an editable project or ask your assistant to mark a saved PNG. [Linux help and limitations](docs/MAC-AND-LINUX.md#linux).
 
-### Linux — three steps
-
-1. **Download:** click **Download for Linux** above. `Annotshot-0.4.6-linux.zip` appears in your Downloads folder.
-2. **Unzip:** right-click the zip in your file manager and choose **Extract Here** (or in a terminal: `cd ~/Downloads && unzip Annotshot-0.4.6-linux.zip`). A folder named `Annotshot` appears; it is the app — keep it whole, and move it anywhere you like (for example to `~/Apps/Annotshot`).
-3. **Start it:** double-click the file named **Annotshot** inside that folder (or in a terminal: `~/Downloads/Annotshot/Annotshot`). If it says **permission denied**, run `chmod +x ~/Downloads/Annotshot/Annotshot` once, then start it again.
-
-No one has run the Linux build by hand yet: the release workflow builds it and runs its self-check on an Ubuntu runner, and that is all it has been through. Two things to know:
-
-- **Wayland:** Qt's screen grab returns an empty picture on Wayland, the default session on new GNOME and KDE desktops, so a capture there comes back blank. Until Annotshot uses the desktop's own screenshot service, log in to an X11 (**Xorg**) session where the login screen offers one (for example **Ubuntu on Xorg**, behind the gear button on the login screen).
-- **A missing library:** if Annotshot does not start and a terminal shows that the Qt platform plugin **xcb** could not be loaded, install it with `sudo apt install libxcb-cursor0` (Debian, Ubuntu and relatives), then start Annotshot again.
-
-**You should see** — on every system — a window titled **Annotshot — Untitled** with a blue **Capture** button at the top left.
+Linux testing so far covers automated checks on Ubuntu. If startup fails with a missing `libxcb-cursor.so.0`, the Debian and Ubuntu package is `libxcb-cursor0`.
 
 ### After installing
 
 - **Windows:** the installer registers the `.annotshot` file type, so a double-click on a saved file opens Annotshot. With the zip, start Annotshot once before you double-click a saved `.annotshot` file; it registers the file type each time it starts. If Windows still asks **How do you want to open this file?** or opens another program, right-click the file, choose **Open with**, then **Choose another app**, pick **Annotshot**, tick **Always use this app to open .annotshot files**, and click **OK**. On a computer managed by an organisation, apps that are not signed may be blocked: if the blue box shows no **Run anyway**, or **Annotshot.exe** will not start, the computer's administrator has to allow it.
-- **macOS:** the first **Capture** asks for screen recording, as in step 4 above. A double-click on a saved `.annotshot` file in Finder opens it in Annotshot once the app is in **Applications**.
-- **Linux:** no double-click on saved files yet. Use **Open…** inside Annotshot, or start Annotshot with the file's name after it: `~/Apps/Annotshot/Annotshot picture.annotshot`.
+- **macOS** — Open a saved `.annotshot` file from Finder after moving the app into **Applications**.
+- **Linux** — Use **Open a saved file…** in the welcome window or **Open…** in the editor.
 
 ### Updating to a new version
 
+- **Microsoft Store** — Save your work and close the Annotshot window. If Annotshot is still running, right-click its icon near the clock (check hidden icons) and choose **Quit & Open Microsoft Store**. On older versions, choose **Quit Annotshot**. Once Annotshot has quit, open the Store if needed and select **Update** on the Annotshot page if offered. If the Store says the app is in use, quit Annotshot and select **Retry**.
 - **Windows, the installer:** close Annotshot, download the new `Annotshot-<version>-setup.exe` and run it: it replaces the old copy in place, in the same folder, and keeps your settings.
-- **Windows, the zip:** close Annotshot, delete the old `Annotshot` folder, unzip the new download in its place, and start it once so a double-click on a saved file uses the new copy.
-- **Windows, the MSI:** upgrading from one MSI version to the next has not yet been tested. Test the upgrade before deploying it centrally.
-- **macOS:** choose **Quit Annotshot** (Command+Q). Closing the window can leave the app running. Drag the new **Annotshot.app** into **Applications** and choose **Replace**. Run the Terminal line from step 3 again (every new download is flagged again). If macOS asks about screen recording again, click **Allow**.
-- **Linux:** close Annotshot and replace the `Annotshot` folder with the one from the new zip.
+- **Windows ZIP** — Quit Annotshot. Extract the new ZIP to a separate folder and start the new copy once to register it for saved projects.
+- **Windows MSI** — Test the upgrade with your deployment settings before rolling it out.
+- **macOS** — Quit Annotshot with **Command+Q**. Drag the new app into **Applications**, choose **Replace** and open it from there. If capture fails, [refresh the permission entry](docs/MAC-AND-LINUX.md#seeing-only-wallpaper-after-an-update).
+- **Linux** — Quit Annotshot and extract the new ZIP to a fresh folder. Run `./Annotshot` inside the new **Annotshot** folder.
+
+If you use an assistant, open **Settings → AI assistants**. Choose **Update** if offered, then **Test connection**. Start a fresh chat.
 
 ### Removing Annotshot
+
+Uninstalling Annotshot leaves assistant skills in place. First open **Settings… → AI assistants** and choose **Remove** for each assistant you set up. If the app is already gone, remove only the `annotshot` skill from each assistant’s personal skills. Keep a copy of any instructions you edited. Start a fresh chat afterwards.
 
 - **Windows, the installer:** open **Settings → Apps**, find **Annotshot**, and click **Uninstall**. Your pictures and `.annotshot` files stay where you saved them.
 - **Windows, the zip:** delete the `Annotshot` folder.
@@ -112,21 +118,17 @@ No one has run the Linux build by hand yet: the release workflow builds it and r
 
 ## Your first screenshot
 
-1. Click **Capture** (or press Ctrl+N; ⌘N on a Mac). Your screen freezes and dims.
-2. Drag a box around the part you want, or click a window to take all of it.
-3. Choose **Text** and click to type, or drag to set the box width. With automatic copying on, paste the marked screenshot straight into another app. You can also choose **Copy image** or **Save…**.
+1. Click **Capture** at the bottom of the welcome window. Drag around the area you want. On Windows and Mac you can also click a highlighted window. On Linux a click captures the whole screen.
+2. Choose **Text**. Click to type or drag to set the starting width. Click away to fit the box around your words. **Callout** works the same way. After you draw an arrow, Annotshot returns to **Select**. Move the arrow or change its head right away.
+3. Switch to your message and paste with **Ctrl+V** (**Command+V** on Mac). Automatic copying starts on. If you copied something else, choose **Copy image** first.
 
-See the **[illustrated Windows guide](docs/QUICK-GUIDE.md)** for examples, including how to search your notes and control what stays on your computer.
+Use **Save…** to keep an editable project or share a PNG, a Word page or a PowerPoint slide. An editable file contains the original picture beneath the marks. Check the whole picture before sending it.
 
-[Full user manual](docs/USER-MANUAL.md) · [How it stays private](docs/PRIVACY.md)
-
-## More
-
-- The user manual, every button and shortcut: [docs/USER-MANUAL.md](docs/USER-MANUAL.md)
-- How Annotshot compares with Snagit, ShareX, Greenshot and others:
-  [docs/COMPARISON.md](docs/COMPARISON.md)
+[Mac and Linux examples](docs/MAC-AND-LINUX.md#mark-up-a-picture) · [Illustrated Windows guide](docs/QUICK-GUIDE.md) · [Compare screenshot apps](docs/COMPARISON.md)
 
 ## How to build
+
+For a Mac source run on macOS 14 or later, run `python packaging/build-window.py` with the Xcode command line tools to enable isolated window capture for assistants. Building the app bundle runs this step automatically.
 
 - **Windows, by hand:** in Windows PowerShell, from the repository folder, with
   the virtual environment from **For developers** below plus

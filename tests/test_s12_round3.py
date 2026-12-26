@@ -608,16 +608,16 @@ def drag(view, a, b):
 
 
 @pytest.mark.parametrize('tool', [Tool.ARROW, Tool.RECT, Tool.ELLIPSE, Tool.HIGHLIGHT, Tool.CALLOUT, Tool.PEN])
-def test_two_objects_without_picking_tool_again(window, tool):
+def test_two_objects_when_reselecting_drawing_tool(window, tool):
     v, doc = window.view, window.doc
-    window.tool_actions[tool].trigger()
     done = []
     v.toolDone.connect(lambda: done.append(1))
     for i, (a, b) in enumerate([((40, 40), (160, 110)), ((240, 150), (370, 250))], 1):
+        window.tool_actions[tool].trigger()
         drag(v, a, b)
         assert len(doc.annotation_items()) == i
-        assert v.tool is tool and window.tool_actions[tool].isChecked()
-        assert doc.selected() == ([] if tool is Tool.PEN else [doc.annotation_items()[-1]])
+        assert v.tool is Tool.SELECT and window.tool_actions[Tool.SELECT].isChecked()
+        assert doc.selected() == [doc.annotation_items()[-1]]
         if tool is Tool.CALLOUT:
             assert doc.is_editing()
             window.escape()
@@ -625,15 +625,19 @@ def test_two_objects_without_picking_tool_again(window, tool):
 
 
 @pytest.mark.parametrize('tool', [Tool.TEXT, Tool.CALLOUT])
-def test_next_text_press_commits_and_starts_typing(window, tool):
+def test_outside_click_commits_and_reselecting_starts_next_note(window, tool):
     v, doc = window.view, window.doc
     window.tool_actions[tool].trigger()
     QTest.mouseClick(v.viewport(), Qt.LeftButton, pos=v.mapFromScene(QPointF(40, 40)))
     QTest.keyClicks(v.viewport(), 'a second note')
     QTest.mouseClick(v.viewport(), Qt.LeftButton, pos=v.mapFromScene(QPointF(450, 250)))
+    assert len(doc.annotation_items()) == 1 and not doc.is_editing()
+    assert v.tool is Tool.SELECT
+    window.tool_actions[tool].trigger()
+    QTest.mouseClick(v.viewport(), Qt.LeftButton, pos=v.mapFromScene(QPointF(450, 250)))
     assert len(doc.annotation_items()) == 2 and doc.is_editing()
     assert doc.annotation_items()[0].props['text'] == 'a second note'
-    assert v.tool is tool
+    assert v.tool is Tool.SELECT
     QTest.keyClicks(v.viewport(), 'next')
     assert doc.editing_item.editor.toPlainText() == 'next'
 
@@ -642,7 +646,7 @@ def test_completed_shape_handle_resizes_one_undo_body_moves(window):
     v, doc = window.view, window.doc
     window.tool_actions[Tool.RECT].trigger()
     drag(v, (40, 40), (160, 110))
-    window.tool_actions[Tool.SELECT].trigger()
+    assert v.tool is Tool.SELECT
     item = doc.selected()[0]
     before, count = item.geom(), doc.undo_stack.count()
     handle = item.mapToScene(item.handle_points()[4])
@@ -896,12 +900,12 @@ def test_restart_flag_is_a_normal_launch_option(window, monkeypatch, qapp):
     qapp.removeEventFilter(qapp._annotshot_file_filter)
 
 
-def test_manual_matches_restart_and_sticky_tool_words():
+def test_manual_matches_restart_and_return_to_select_words():
     manual = (Path(__file__).resolve().parent.parent / 'docs/USER-MANUAL.md').read_text(encoding='utf-8')
     assert manual.count('If Annotshot says it could not keep your changes, use **Save…** and choose **Annotshot editable** in another folder.') == 1
     assert manual.count('If capture is still blocked, click **Capture** and choose **Restart Annotshot** when offered.') == 1
     assert 'then quit Annotshot and start it again' not in manual
     assert 'then quit and reopen Annotshot' not in manual
-    assert 'Your drawing tool stays selected' in manual
-    assert 'After you place a shape or finish a pen stroke, Annotshot returns to **Select**.' not in manual
+    assert 'Your drawing tool stays selected' not in manual
+    assert 'After you place a shape or finish a pen stroke, Annotshot returns to **Select**.' in manual
     assert 'Crop returns to **Select**.' in manual

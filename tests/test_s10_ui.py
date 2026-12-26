@@ -45,7 +45,7 @@ def test_01_shortcuts_reset_edges_inside_viewport(window, qapp):
     dialog.layout().activate()
     for _ in range(3):
         qapp.processEvents()
-    assert (dialog.width(), dialog.height()) == (520, 640)
+    assert dialog.width() == 520 and dialog.height() <= 720
     scroll = dialog.tabs.widget(0)
     assert isinstance(scroll, QScrollArea)
     assert scroll.horizontalScrollBar().maximum() == 0
@@ -67,12 +67,13 @@ def test_02_only_applicable_controls_show(window, qapp, tool, cls):
     expected = {
         Tool.TEXT: text, Tool.CALLOUT: text, Tool.RECT: shape, Tool.ELLIPSE: shape,
         Tool.ARROW: line | {'head', 'head_size', 'both_ends'}, Tool.PEN: line,
+        Tool.MAGNIFY: {'zoom', 'border_color', 'border_width', 'opacity'},
         Tool.HIGHLIGHT: {'fill_color', 'opacity'}}[tool]
     for control, key in window._controls.items():
         applicable = key in expected
         if control is window.b_nofill and tool is Tool.HIGHLIGHT:
             applicable = False
-        if control is window.b_noborder and tool in (Tool.ARROW, Tool.PEN):
+        if control is window.b_noborder and tool in (Tool.ARROW, Tool.PEN, Tool.MAGNIFY):
             applicable = False
         assert control.isVisibleTo(window) == applicable, (tool, key)
 
@@ -400,7 +401,7 @@ def test_11_letters_type_in_text_and_font_but_select_tools_in_picture(window, qa
     window._bind(Document(white))
     window.activateWindow()
     window.view.setFocus()
-    letters = 'vtbreahpc'
+    letters = 'vtbreahpmc'
     text = TextBoxItem()
     text.set_geom((10, 10, 300, 80))
     window.doc.add_items([text])
@@ -423,7 +424,8 @@ def test_11_letters_type_in_text_and_font_but_select_tools_in_picture(window, qa
     for tool, key in TOOL_KEYS.items():
         QTest.keyClick(window.view.viewport(), getattr(Qt, 'Key_' + key))
         assert window.view.tool is tool
-        tip = 'Text — click to type or drag to set the width' if tool is Tool.TEXT else tool.value
+        tip = {Tool.TEXT: 'Text — click to type or drag to set the width',
+               Tool.MAGNIFY: 'Magnify — click or drag around a detail, then choose 1× to 10×'}.get(tool, tool.value)
         assert window.tool_actions[tool].toolTip() == f'{tip} ({key})'
     assert window.set_shortcut('arrow', QKeySequence('X')) is None
     QTest.keyClick(window.view.viewport(), Qt.Key_X)

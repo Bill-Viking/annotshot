@@ -190,6 +190,15 @@ def test_light_is_the_look_before_themes_exactly(qapp):
         "QToolBar#main QToolButton#closePicture { border: 1px solid #334454; }\n"
         "QToolBar#main QFrame#barDivider { background: #D7DDE4; }\n"
         "/* _BarButton paints a separate inset dotted focus and a 12 x 2 checked mark. */")
+    # Only the clipped-mark button gains an accent. Pin its exact colours
+    # and geometry without relaxing the rest of the stylesheet comparison.
+    anchor = "QScrollArea#stripScroll { background: transparent; border: none; }"
+    expected = expected.replace(anchor, anchor + """
+QToolButton#expandCanvas[clipped="true"] {
+    color: #FFFFFF; background: #0878D5; border: 1px solid #0870C6;
+    border-radius: 5px; font-weight: 600; padding: 3px 6px; }
+QToolButton#expandCanvas[clipped="true"]:hover { background: #0A6DC0; }
+QToolButton#expandCanvas[clipped="true"]:pressed { background: #075FA8; }""")
     assert theme.style_sheet("light") == expected
     assert app.STYLE_SHEET == expected
     pal = theme.palette("light")
@@ -381,7 +390,7 @@ def test_the_look_tab_sits_before_about(window):
     from annotshot.settings_dialog import SettingsDialog
     d = SettingsDialog(window)
     tabs = [d.tabs.tabText(i) for i in range(d.tabs.count())]
-    assert tabs == ["Shortcuts", "Capture", "Look", "About"]
+    assert tabs == ["Shortcuts", "Capture", "Look", "AI assistants", "About"]
     assert [d.theme_box.itemText(i) for i in range(d.theme_box.count())] \
         == ["Light", "Dark", "Retro"]
     d.deleteLater()

@@ -17,7 +17,7 @@ from pathlib import Path
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QImage, QTextCursor
 from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QHBoxLayout, QLabel,
-                               QPlainTextEdit, QPushButton, QTextBrowser,
+                               QLayout, QPlainTextEdit, QPushButton, QTextBrowser,
                                QVBoxLayout, QWidget)
 
 from . import __version__
@@ -196,21 +196,6 @@ def about_widget(parent=None, on_help=None) -> QWidget:
     line = QLabel(ABOUT_LINE, w)
     line.setWordWrap(True)
     box.addWidget(line)
-    study_line = QLabel('AI models wrote Annotshot. Its maker directed and tested it.', w)
-    study_line.setObjectName("aboutStudy1")
-    study_line.setTextFormat(Qt.PlainText)
-    study_line.setWordWrap(True)
-    box.addWidget(study_line)
-    study_line = QLabel('Through November 19, 2026, the project had 511 commits across 13 dates.', w)
-    study_line.setObjectName("aboutStudy2")
-    study_line.setTextFormat(Qt.PlainText)
-    study_line.setWordWrap(True)
-    box.addWidget(study_line)
-    study_line = QLabel('Read “How Annotshot was built” in Help.', w)
-    study_line.setObjectName("aboutStudy3")
-    study_line.setTextFormat(Qt.PlainText)
-    study_line.setWordWrap(True)
-    box.addWidget(study_line)
     box.addWidget(QLabel(PUBLISHER, w))
     link = QLabel(f'<a href="{PROJECT_URL}">{PROJECT_URL}</a>', w)
     link.setObjectName("aboutLink")
@@ -245,6 +230,8 @@ class AboutDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("About Annotshot")
         box = QVBoxLayout(self)
+        # Keep the icon and wrapped description apart on short, scaled screens.
+        box.setSizeConstraint(QLayout.SetFixedSize)
         self.about = about_widget(self, on_help)
         box.addWidget(self.about)
         close = QDialogButtonBox(QDialogButtonBox.Close, self)

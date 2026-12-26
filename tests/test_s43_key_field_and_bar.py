@@ -40,8 +40,7 @@ def description(field):
 
 
 def expand(page):
-    button = next(b for b in page.findChildren(s33.settings_dialog.QPushButton)
-                  if b.text() == 'More shortcuts (24)')
+    button = page.more_shortcuts
     QTest.mouseClick(button, Qt.LeftButton)
     QApplication.processEvents()
     return button
@@ -379,7 +378,8 @@ def test_C1_C2_capture_first_and_disclosure(rig, case, small):
             QTest.keyClick(QApplication.focusWidget(), Qt.Key_Tab); assert QApplication.focusWidget() is expected
         before = s37.invariant(rig, w, page)
         button = expand(page); assert button.isCheckable() and button.isChecked()
-        assert len(page.edits) == 27 and all(f.isVisible() for f in page.edits.values())
+        assert len(page.edits) == 28 and "magnify" in page.edits
+        assert all(f.isVisible() for f in page.edits.values())
         assert s37.invariant(rig, w, page) == before
         controls = s35.order(rig, page)
         for target in reversed(controls):

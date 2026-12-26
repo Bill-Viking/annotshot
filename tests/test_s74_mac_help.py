@@ -193,7 +193,8 @@ def test_privacy_gate_uses_reader_boundary_for_every_asset(mac_bundle, monkeypat
 @pytest.fixture
 def isolated_check(qapp, monkeypatch):
     """Keep check()'s dispatch and data gates real; isolate unrelated work."""
-    from annotshot import app, mainwindow, typefaces
+    from annotshot import app, macos, mainwindow, typefaces
+    monkeypatch.setattr(macos, "_window_library", lambda: object())
     monkeypatch.setattr(app, "make_app", lambda _: qapp)
     monkeypatch.setattr(mainwindow, "MainWindow", QWidget)
     monkeypatch.setattr(entry, "_check_office", lambda: None)
@@ -330,3 +331,31 @@ def test_redirected_frameworks_cannot_become_a_new_trusted_root(mac_bundle, tmp_
     root.rename(root.with_name("original-frameworks"))
     root.symlink_to(outside, target_is_directory=True)
     assert help.manual_text() is None
+
+
+def test_frozen_check_rejects_missing_window_reader(mac_bundle, isolated_check, monkeypatch, capsys):
+    import platform
+    from annotshot import macos
+    monkeypatch.setattr(macos, "IS_MAC", True)
+    monkeypatch.setattr(platform, "mac_ver", lambda: ("14.0", (), "arm64"))
+    monkeypatch.setattr(macos, "_window_library", lambda: None)
+    assert entry.run(["--check"]) == 1
+    assert "libAnnotshotWindow.dylib" in capsys.readouterr().out
+
+
+def test_frozen_window_reader_requires_both_exports(mac_bundle, monkeypatch):
+    import platform
+    from types import SimpleNamespace
+    from annotshot import macos
+    monkeypatch.setattr(macos, "IS_MAC", True)
+    version = ["13.6"]
+    monkeypatch.setattr(platform, "mac_ver", lambda: (version[0], (), "arm64"))
+    seen = []
+    def load(path):
+        seen.append(Path(path))
+        return SimpleNamespace(window_pixels=SimpleNamespace())
+    monkeypatch.setattr(macos, "_lib", load)
+    assert macos._window_library() is None and not seen
+    version[0] = "14.0"
+    assert macos._window_library() is None
+    assert seen == [mac_bundle[0] / "libAnnotshotWindow.dylib"]

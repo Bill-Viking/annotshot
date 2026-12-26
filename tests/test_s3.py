@@ -255,7 +255,7 @@ def test_the_menu_on_an_item_lists_the_item_actions(window):
     r, on_item = with_rect(window)
     assert not r.isSelected()
     menu = window.view.context_menu_at(on_item)
-    assert menu_texts(menu) == ["Copy image", "Save…", "|", "Copy objects", "Paste", "Duplicate",
+    assert menu_texts(menu) == ["Copy image", "Save…", "Expand canvas…", "|", "Copy objects", "Paste", "Duplicate",
                                 "Front", "Back", "Delete", "|", "Close picture",
                                 "Capture", "Recent captures", "|", "Settings…", "Help",
                                 "Send feedback…", "About Annotshot…", "|", "Quit Annotshot"]
@@ -268,7 +268,7 @@ def test_the_menu_on_empty_canvas_has_no_item_actions(window):
     r, _ = with_rect(window)
     empty = window.view.mapFromScene(QPointF(600, 340))
     menu = window.view.context_menu_at(empty)
-    assert menu_texts(menu) == ["Copy image", "Save…", "|", "Paste", "|", "Close picture",
+    assert menu_texts(menu) == ["Copy image", "Save…", "Expand canvas…", "|", "Paste", "|", "Close picture",
                                 "Capture", "Recent captures", "|", "Settings…", "Help",
                                 "Send feedback…", "About Annotshot…", "|", "Quit Annotshot"]
     menu.deleteLater()
@@ -533,14 +533,29 @@ def test_no_capture_key_on_linux(window, monkeypatch):
 
 
 def test_the_settings_page_lists_every_action(window, fake_hotkey):
+    from pathlib import Path
     from annotshot.mainwindow import SHORTCUT_ROWS
     from annotshot.settings_dialog import SettingsDialog
     d = SettingsDialog(window)
     assert [d.tabs.tabText(i) for i in range(d.tabs.count())] == [
-        "Shortcuts", "Capture", "Look", "About"]      # Look: s3b3
+        "Shortcuts", "Capture", "Look", "AI assistants", "About"]      # Look: s3b3; AI: s78
     common = ['capture', 'copy', 'save']
     assert list(d.edits) == common + [k for k, _ in SHORTCUT_ROWS if k not in common]
-    assert len(SHORTCUT_ROWS) == 27
+    assert len(SHORTCUT_ROWS) == 28
+    button = d.more_shortcuts
+    extra = sum(edit.isHidden() for edit in d.edits.values())
+    assert extra == len(SHORTCUT_ROWS) - len(common)
+    assert button.text() == f"More shortcuts ({extra})"
+    manual = Path(__file__).resolve().parents[1] / 'docs' / 'USER-MANUAL.md'
+    assert button.text() in manual.read_text(encoding='utf-8')
+    description = f"the other {extra} shortcut settings"
+    assert button.accessibleDescription() == f"Show or hide {description}"
+    button.click()
+    assert button.accessibleDescription() == f"Expanded. Hide {description}"
+    assert not any(edit.isHidden() for edit in d.edits.values())
+    button.click()
+    assert button.accessibleDescription() == f"Collapsed. Show {description}"
+    assert sum(edit.isHidden() for edit in d.edits.values()) == extra
     d.edits["copy"].setKeySequence(QKeySequence("Ctrl+D"))
     problem = d.commit("copy")
     assert "Duplicate" in problem and d.message.text() == problem

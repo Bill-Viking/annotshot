@@ -2,6 +2,7 @@
 import os
 import runpy
 import shutil
+import subprocess
 import sys
 import time
 import types
@@ -25,7 +26,7 @@ def no_external_handlers(monkeypatch):
 
 
 def spec_build(monkeypatch, work, instant, platform="linux", drop_stamp=False):
-    """Execute the WHOLE real spec; fake only PyInstaller's expensive stages.
+    """Execute the spec without PyInstaller. Build the native Mac library only on a Mac.
 
     Analysis consumes the actual datas argument and copies its stamp as a
     bundle would. Its TOC uses PyInstaller's (destination, source, kind) shape.
@@ -39,9 +40,28 @@ def spec_build(monkeypatch, work, instant, platform="linux", drop_stamp=False):
     hooks.copy_metadata = lambda _: []
     monkeypatch.setitem(sys.modules, "PyInstaller.utils.hooks", hooks)
     monkeypatch.setattr(time, "time", lambda: instant)
+    mac_host = sys.platform == "darwin"
     monkeypatch.setattr(sys, "platform", platform)
 
+    # This tests a timestamp on every host. A simulated Mac cannot compile
+    # the native helper on Windows or Linux. Still verify the spec wires it in.
+    if platform == "darwin":
+        run = subprocess.run
+        def build_window(command, *, check):
+            assert check and command[:2] == [
+                sys.executable, str(ROOT / "packaging" / "build-window.py")]
+            seen["library"] = Path(command[2]) / "libAnnotshotWindow.dylib"
+            if mac_host:
+                result = run(command, check=check)
+                assert seen["library"].stat().st_size > 0
+                return result
+            seen["library"].touch()
+            return subprocess.CompletedProcess(command, 0)
+        monkeypatch.setattr(subprocess, "run", build_window)
+
     def analysis(*args, **kwargs):
+        if platform == "darwin":
+            assert (str(seen["library"]), ".") in kwargs["binaries"]
         seen["datas"] = kwargs["datas"]
         toc = []
         for source, destination in kwargs["datas"]:

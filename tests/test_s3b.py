@@ -73,7 +73,7 @@ def test_a_callout_is_drawn_by_drag_and_starts_typing(window):
     c.editor.textCursor().insertText("Look here")
     window.escape()
     assert c.props["text"] == "Look here" and not c.is_editing
-    assert view.tool is Tool.CALLOUT
+    assert view.tool is Tool.SELECT
 
 
 def test_a_plain_click_places_a_ready_sized_callout(window):
@@ -293,7 +293,7 @@ def test_about_says_what_who_where_and_the_licence(window):
     from PySide6.QtWidgets import QLabel, QPushButton
     w = about_widget()
     texts = labels_of(w)
-    assert f"Annotshot {__version__}" in texts and __version__ == "0.4.6"
+    assert f"Annotshot {__version__}" in texts and __version__ == "0.4.7"
     assert ABOUT_LINE in texts and PUBLISHER == "Bill Moldestad"
     assert PUBLISHER in texts and "MIT licence" in texts
     assert PROJECT_URL == "https://github.com/Bill-Viking/annotshot"
@@ -499,7 +499,7 @@ def test_the_permission_message_names_the_way_back(window, monkeypatch):
     updating = manual[manual.index("### Updating to a new version"):
                       manual.index("## Capture options")]
     mac = [l for l in updating.splitlines() if l.startswith("- **macOS:**")][0]
-    assert "After an update of the unsigned app, capture may need permission again." in mac
+    assert "If capture fails after an update, the new copy may need permission again." in mac
     assert "If Annotshot is already enabled in the screen recording list, remove it, add it again from **Applications**, and switch it on." in mac
     install = manual[manual.index("### macOS"):
                      manual.index("### Linux")]

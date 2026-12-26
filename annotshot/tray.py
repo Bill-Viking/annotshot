@@ -1,6 +1,8 @@
 """Windows and Linux's return door while the main window is hidden."""
 from PySide6.QtCore import QObject
-from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+from .packaged import is_packaged
 
 
 class TrayController(QObject):
@@ -8,9 +10,14 @@ class TrayController(QObject):
         super().__init__(window)
         self.window_ = window
         self.icon = None
+        self.store_requested = False
         self.menu = QMenu(window)
         self.capture_action = self.menu.addAction("Capture")
         self.open_action = self.menu.addAction("Open Annotshot")
+        if is_packaged():
+            self.store_action = self.menu.addAction("Quit && Open Microsoft Store")
+            self.store_action.triggered.connect(self._quit_for_store)
+            self.menu.aboutToShow.connect(self._refresh_store_action)
         self.quit_action = self.menu.addAction("Quit Annotshot")
         self.capture_action.triggered.connect(lambda: window.capture_from_anywhere())
         self.open_action.triggered.connect(lambda: window.reopen())
@@ -36,6 +43,13 @@ class TrayController(QObject):
     def _activated(self, reason):
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
             self.window_.reopen()
+
+    def _refresh_store_action(self):
+        self.store_action.setEnabled(QApplication.activeModalWidget() is None)
+
+    def _quit_for_store(self):
+        if QApplication.activeModalWidget() is None and not self.window_._quitting:
+            self.store_requested = self.window_.quit_app()
 
     def notify_hidden(self):
         settings = self.window_.settings

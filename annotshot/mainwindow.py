@@ -29,7 +29,7 @@ from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QPen,
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (QAbstractSlider, QApplication, QButtonGroup,
                                QCheckBox, QColorDialog, QComboBox, QDialog, QFileDialog,
-                               QFrame, QHBoxLayout, QLabel,
+                               QFrame, QGraphicsDropShadowEffect, QHBoxLayout, QLabel,
                                QMainWindow, QMenu, QMessageBox, QScrollArea,
                                QSizePolicy, QSlider, QSpinBox,
                                QStackedWidget, QStyle, QStyledItemDelegate,
@@ -41,7 +41,8 @@ from PySide6.QtWidgets import QAbstractSpinBox, QLineEdit, QPlainTextEdit, QText
 from . import annotation_clipboard as aclip
 from . import feedback, hotkey, macos
 from .capture import CaptureSession
-from .items import HighlightItem, arrow_ink, without_alpha
+from .expand_canvas import ExpandCanvasDialog, suggested_margins
+from .items import HighlightItem, MagnifyItem, arrow_ink, without_alpha
 from .keywords import key_words
 from .office import OFFICE_FORMATS, _write_safely, export
 from . import recent, theme, typefaces
@@ -165,12 +166,12 @@ SHORTCUT_ROWS = (
     ("delete", "Delete"), ("fit", "Fit"), ("zoom100", "100 %"),
     ("zoom200", "200 %"), ("zoom_in", "Zoom in"), ("zoom_out", "Zoom out"),
     ("settings", "Settings…"), ("help", "Help"))
-TOOL_KEYS = dict(zip(Tool, ("V", "T", "B", "R", "E", "A", "H", "P", "C")))
+TOOL_KEYS = dict(zip(Tool, ("V", "T", "B", "R", "E", "A", "H", "P", "M", "C")))
 KIND_WORDS = {
     "text": ("text", "text objects"), "callout": ("callout", "callouts"),
     "rect": ("rectangle", "rectangles"), "ellipse": ("ellipse", "ellipses"),
     "arrow": ("arrow", "arrows"), "highlight": ("highlight", "highlights"),
-    "pen": ("pen stroke", "pen strokes")}
+    "pen": ("pen stroke", "pen strokes"), "magnify": ("magnifier", "magnifiers")}
 TOOL_HINTS = {
     Tool.SELECT: "Click an object to change it, or pick a tool to draw.",
     Tool.CROP: "Drag a box to crop the picture; objects outside it stay editable."}
@@ -200,14 +201,14 @@ TOOLBAR_ICONS = {
     "Copy image": "copy-image", "Recent": "recent", "Close picture": "clear-picture", "Undo": "undo",
     "Redo": "redo", "Settings…": "settings",
     "Select": "select", "Text": "text", "Callout": "callout", "Rect": "rect",
-    "Ellipse": "ellipse",
+    "Ellipse": "ellipse", "Magnify": "magnify",
     "Arrow": "arrow", "Highlight": "highlight", "Pen": "pen", "Crop": "crop",
     "Duplicate": "duplicate", "Front": "front", "Back": "back",
     "Delete": "delete"}
 ALIGN_ICONS = {"left": "align-left", "center": "align-center",
                "right": "align-right"}
 KIND_ICONS = {"text": "text", "callout": "callout", "rect": "rect",
-              "ellipse": "ellipse",
+              "ellipse": "ellipse", "magnify": "magnify",
               "arrow": "arrow", "highlight": "highlight", "pen": "pen"}
 # The arrow's pull-downs: (prop value, the name shown).
 ARROW_HEADS = (("filled", "Filled"), ("open", "Open"), ("none", "None"),
@@ -882,6 +883,8 @@ class FitBar(QToolBar):
         for action in self._icon_only ^ icon_only:
             button = self.widgetForAction(action)
             compact = action in icon_only
+            if self.objectName() == "tools":
+                button.setIconSize(QSize(ICON_PX, ICON_PX) if compact else self.iconSize())
             button.setProperty("iconOnly", compact)
             button.style().unpolish(button)
             button.style().polish(button)
@@ -916,7 +919,7 @@ class FitBar(QToolBar):
         return self._level
 
     def _spacing(self):
-        return 4 if self.objectName() == "main" else 2
+        return 4 if self.objectName() == "main" else 1
 
     def _single_need(self, sizes):
         return (16 + sum(s.width() for s in sizes.values())
@@ -1056,6 +1059,7 @@ class MainWindow(QMainWindow):
         self._capture_pending = False
         self._capture_was_visible = True
         self._quitting = False
+        self._close_in_progress = False
         self.tray = None
         self._permission_restarted = permission_restart
         self._permission_process = None
@@ -1135,9 +1139,10 @@ class MainWindow(QMainWindow):
         self._auto_copy_timer.setSingleShot(True)
         self._auto_copy_timer.setInterval(AUTO_COPY_MS)
         self._auto_copy_timer.timeout.connect(self._auto_copy_tick)
+        self._reopen_clipboard = None
         QApplication.instance().applicationStateChanged.connect(self._copy_on_inactive)
         QApplication.instance().aboutToQuit.connect(self._flush_auto_copy)
-        QApplication.clipboard().dataChanged.connect(self._sync_paste)
+        QApplication.clipboard().dataChanged.connect(self._clipboard_changed)
         self._saver = recent._Saver(self)
         self._saver.written.connect(self._autosaved)
         self._saver.failed.connect(self._autosave_failed)
@@ -1180,7 +1185,7 @@ class MainWindow(QMainWindow):
     def _picture_actions(self, enabled):
         for shortcut in self._welcome_keys:
             shortcut.setEnabled(not enabled)
-        for action in (self.a_save, self.a_copy, self.a_clear, self.a_dup,
+        for action in (self.a_save, self.a_copy, self.a_clear, self.a_expand, self.a_dup,
                        self.a_front, self.a_back, self.a_delete, self.a_fit,
                        self.a_zoom100, self.a_zoom200, self.a_zoom_in,
                        self.a_zoom_out, *self.tool_actions.values()):
@@ -1514,7 +1519,7 @@ class MainWindow(QMainWindow):
             self.recent.refresh()
             return False
         png = recent.png_for(path)
-        if not self._bind(doc):
+        if not self._bind(doc, reopened=True):
             doc.deleteLater()
             return False
         if not quiet:
@@ -1861,7 +1866,9 @@ class MainWindow(QMainWindow):
         for tool in Tool:
             a = self._act(tool.value, lambda _=False, t=tool: self.view.pick_tool(t),
                           TOOL_KEYS[tool], tip=("Text — click to type or drag to set the width"
-                                                if tool is Tool.TEXT else None),
+                                                if tool is Tool.TEXT else
+                                                "Magnify — click or drag around a detail, then choose 1× to 10×"
+                                                if tool is Tool.MAGNIFY else None),
                           checkable=True)
             # Tool picks also work from non-text Properties controls. Keep
             # the window shortcut scope; native text fields and the view's
@@ -1869,6 +1876,9 @@ class MainWindow(QMainWindow):
             group.addAction(a)
             self.tool_actions[tool] = a
         self.tool_actions[Tool.SELECT].setChecked(True)
+        self.a_expand = self._act("Expand canvas…", self.expand_canvas,
+                                  tip="Add blank space around the picture for notes")
+        self.a_expand.setIconText(self.a_expand.text())
         self.a_dup = self._act("Duplicate", self.duplicate, "Ctrl+D")
         self.a_copy_marks = self._act(
             "Copy objects", self.copy_objects,
@@ -1994,6 +2004,9 @@ class MainWindow(QMainWindow):
                         base | {self.a_open, self.a_save, self.a_capture}])
         self.addToolBar(bar)
         bar = new_bar("Tools", "tools", 36)
+        # Ten labelled tools plus the four object actions fit even in Retro.
+        # When the labels collapse the buttons get full-size icons again.
+        bar.setIconSize(QSize(16, 16))
         for a in self.tool_actions.values():
             bar.addAction(a)
         spacer(bar)
@@ -2047,6 +2060,7 @@ class MainWindow(QMainWindow):
         if self.state_name == "editor":
             self._apply_floor(self._screen_area())
         if hasattr(self, "sel_mark"):
+            self._tint_expand_glow()
             self._show_selection(self.doc.selected())
             self._props_reflow.start()
         self.recent.retheme()
@@ -2149,6 +2163,9 @@ class MainWindow(QMainWindow):
         self.cb_head_size = self._choice(
             "Arrow head size", HEAD_SIZE_NAMES,
             lambda v: set_({"head_size": v}, "Arrow head size"))
+        self.cb_magnification = self._choice(
+            "Magnification", [(n, f"{n}×") for n in MagnifyItem.ZOOM_LEVELS],
+            lambda v: set_({"zoom": v}, "Magnification"))
         self.cb_line = self._choice("Line style", LINE_STYLE_NAMES,
                                     lambda v: set_({"line_style": v}, "Line style"),
                                     sample="line", original=tuple(
@@ -2201,14 +2218,27 @@ class MainWindow(QMainWindow):
         self.prop_row1, self.prop_row2 = row(), row()
         self._prop_rows = [self.prop_row1, self.prop_row2]
         self._prop_partition = None
-        heading = self._group(None, self.sel_mark, self.sel_heading, gap=6)
+        self.b_expand = QToolButton(self)
+        self.b_expand.setObjectName("expandCanvas")
+        self.b_expand.setDefaultAction(self.a_expand)
+        self.b_expand.setToolButtonStyle(Qt.ToolButtonTextOnly)
+        # A stationary halo leaves both the button and its neighbours in place.
+        self._expand_glow = QGraphicsDropShadowEffect(self.b_expand)
+        self._expand_glow.setOffset(0, 0)
+        self._expand_glow.setBlurRadius(7)
+        self._expand_glow.setEnabled(False)
+        self._tint_expand_glow()
+        self.b_expand.setGraphicsEffect(self._expand_glow)
+        self._prop_heading = self._group(None, self.sel_mark, self.sel_heading, gap=6)
         self.border_group = self._group("Border", self.c_border, self.b_noborder)
         self.border_label = self.border_group.findChild(QLabel, "fieldLabel")
         self.fill_group = self._group("Fill", self.c_fill, self.b_nofill)
         self.fill_label = self.fill_group.findChild(QLabel, "fieldLabel")
         self.line_group = self._group("Line style", self.cb_line)
         self._prop_groups = [
-            (None, heading),
+            (None, self._prop_heading),
+            (None, self.b_expand),
+            ("zoom", self._group("Magnification", self.cb_magnification)),
             ("font_family", self._group("Font", self.f_font)),
             ("font_px", self._group("Size", self.s_size)),
             ("bold", self._group(None, self._segment(self.b_bold, self.b_italic))),
@@ -2263,7 +2293,7 @@ class MainWindow(QMainWindow):
             self.b_bold: "bold", self.b_italic: "italic",
             **{b: "align" for b in self.align_buttons.values()},
             self.sl_opacity: "opacity", self.cb_line: "line_style",
-            self.cb_head: "head",
+            self.cb_magnification: "zoom", self.cb_head: "head",
             self.cb_head_size: "head_size", self.ch_both: "both_ends"}
         self.addToolBarBreak()
         self.addToolBar(bar)
@@ -2324,7 +2354,7 @@ class MainWindow(QMainWindow):
         return frame
 
     # -- document binding -------------------------------------------------
-    def _bind(self, doc: Document) -> bool:
+    def _bind(self, doc: Document, *, reopened=False) -> bool:
         """Make `doc` the current document; the window owns it, and the
         replaced one is disconnected and deleted."""
         old = self._bound
@@ -2337,6 +2367,10 @@ class MainWindow(QMainWindow):
             self._flush_auto_copy()
         doc.setParent(self)
         self.doc = self._bound = doc
+        # Opening a file is not a copy. The first edit can start one only
+        # while the clipboard is unchanged since this picture was opened.
+        self._reopen_clipboard = (aclip.change_number()
+                                  if reopened and self.quick_copy() else None)
         self.undo_group.addStack(doc.undo_stack)
         self.undo_group.setActiveStack(doc.undo_stack)
         doc.selectionChanged.connect(self.refresh_props)
@@ -2399,7 +2433,24 @@ class MainWindow(QMainWindow):
         self._retip(self.a_undo)
         self._retip(self.a_redo)
 
+    def _tint_expand_glow(self) -> None:
+        color = theme.color("accent")
+        color.setAlpha(160)
+        self._expand_glow.setColor(color)
+
     def _doc_changed(self, *_) -> None:
+        # Reflow after a committed gesture. Moving the strip mid-drag would
+        # move the picture underneath the pointer.
+        clipped = not suggested_margins(self.doc).isNull()
+        if clipped != bool(self.b_expand.property("clipped")):
+            self.b_expand.setProperty("clipped", clipped)
+            self.b_expand.style().unpolish(self.b_expand)
+            self.b_expand.style().polish(self.b_expand)
+            self._expand_glow.setEnabled(clipped)
+        message = ("Part of a mark is outside the picture and won’t be copied. "
+                   "Expand the canvas to keep it." if clipped else self.a_expand.property("tip"))
+        self.a_expand.setToolTip(message)
+        self.b_expand.setAccessibleDescription(message)
         self.size_label.setText(f"{self.doc.base.width()} × "
                                 f"{self.doc.base.height()} px")
         self.update_title()
@@ -2440,7 +2491,7 @@ class MainWindow(QMainWindow):
             self.b_nofill.setEnabled(any(
                 it.key_for("fill_color") is not None
                 and not isinstance(it, HighlightItem) for it in targets))
-            line = any(it.KIND in ("arrow", "pen") for it in targets)
+            line = any(it.KIND in ("arrow", "pen", "magnify") for it in targets)
             self.border_label.setText("Line colour" if line else "Border")
             highlight = bool(targets) and all(isinstance(it, HighlightItem) for it in targets)
             self.fill_label.setText("Fill colour" if highlight else "Fill")
@@ -2471,7 +2522,8 @@ class MainWindow(QMainWindow):
                 self.align_buttons[first("align")].setChecked(True)
             if first("opacity") is not None:
                 self.sl_opacity.setValue(round(first("opacity") * 100))
-            for box, key in ((self.cb_line, "line_style"),
+            for box, key in ((self.cb_magnification, "zoom"),
+                             (self.cb_line, "line_style"),
                              (self.cb_head, "head"),
                              (self.cb_head_size, "head_size")):
                 if first(key) is not None:
@@ -2504,9 +2556,9 @@ class MainWindow(QMainWindow):
         falsifies this: it can pan, with a separate scrollbar band below
         all full-height controls, rather than clipping the second row.
         """
-        groups = [g for _key, g in self._prop_groups if not g.isHidden()]
-        if not groups:
-            return
+        # Measure the selection heading even if we hid it on the last resize.
+        groups = [g for _key, g in self._prop_groups
+                  if g is self._prop_heading or not g.isHidden()]
         before = (self._prop_partition, self.prop_strip.minimumSize(),
                   self.prop_scroll.minimumHeight(), self.prop_scroll.maximumHeight())
         for group in groups:
@@ -2521,8 +2573,21 @@ class MainWindow(QMainWindow):
         def width(a, b):
             return sum(widths[a:b]) + max(0, b - a - 1) * 8
 
-        cut = min(range(1, len(groups) + 1),
-                  key=lambda i: max(width(0, i), width(i, len(groups))))
+        def balanced(start):
+            return min((max(width(start, i), width(i, len(groups))), i)
+                       for i in range(start + 1, len(groups) + 1))
+
+        need, cut = balanced(0)
+        # On a narrow screen, trade the redundant selection label for the
+        # lit button only if this keeps the controls in their usual two rows.
+        if (need > available and self.b_expand in groups
+                and self.b_expand.property("clipped") and self.doc.selected()):
+            compact, split = balanced(1)
+            if compact <= available:
+                groups.pop(0)
+                widths.pop(0)
+                cut = split - 1
+        self._prop_heading.setVisible(groups[0] is self._prop_heading)
         # Hidden toolbars have no laid-out viewport yet. Keep their
         # balanced pair until the real viewport's show/resize event.
         if not self.isVisible() or not self.prop_scroll.isVisibleTo(self):
@@ -2667,12 +2732,16 @@ class MainWindow(QMainWindow):
             kind = KIND_ICONS[target.KIND] if same else "select"
             if not items:
                 text = ("Click to type\nDrag to set width" if target.KIND == "text"
+                        else f"Click for {target.props['zoom']}×\nDrag around detail"
+                        if target.KIND == "magnify"
                         else "New " + plural)
             elif len(items) == 1:
                 text = "This " + singular
             else:
                 text = f"{len(items)} {plural if same else 'objects'}"
         self.sel_heading.setText(text)
+        self.b_expand.setVisible(hint or self.view.tool is Tool.CROP
+                                 or bool(self.b_expand.property("clipped")))
         self.sel_heading.setObjectName("stripHint" if hint else "objectHeading")
         self.sel_heading.style().unpolish(self.sel_heading)
         self.sel_heading.style().polish(self.sel_heading)
@@ -2735,11 +2804,31 @@ class MainWindow(QMainWindow):
             action.setEnabled(enabled)
             self._retip(action)
 
+    def expand_canvas(self):
+        if self.state_name != "editor" or self.view.gesture_pending():
+            return
+        doc = self.doc
+        doc.end_text_edit()
+        dialog = ExpandCanvasDialog(doc, self)
+        doc.destroyed.connect(dialog.reject)
+        try:
+            if dialog.exec() != QDialog.Accepted or doc is not self.doc:
+                return
+            if doc.expand_canvas(dialog.margins(), dialog.preview.colour):
+                if self.view.tool is Tool.CROP:
+                    self.view.set_tool(Tool.SELECT)
+                self.view.zoom_to_fit_or_100()
+                self.view.setFocus()
+        except (ValueError, MemoryError) as error:
+            QMessageBox.warning(self, "Expand canvas", str(error))
+        finally:
+            dialog.deleteLater()
+
     def menu_actions(self, on_item: bool) -> list:
         """The right-click menu, top to bottom (None = a separator): the
         same actions as the buttons, so the same text, icons and keys."""
         self._sync_paste()
-        actions = [self.a_copy, self.a_save, None]
+        actions = [self.a_copy, self.a_save, self.a_expand, None]
         if on_item:
             actions += [self.a_copy_marks, self.a_paste, self.a_dup,
                         self.a_front, self.a_back, self.a_delete, None]
@@ -2962,10 +3051,12 @@ class MainWindow(QMainWindow):
             problem = self.hotkey.set_sequence(seq)
         accepted = self.hotkey.registered and self.hotkey.sequence == seq
         refused_swap = previously_held and not off and not accepted
-        if (refused_swap and problem and not self.hotkey.cleanup_blocked
-                and " is taken by the system or another app" in problem):
-            problem = hotkey.STILL_USING.format(new=key_words(seq), old=key_words(before))
-            if not was_off:
+        if refused_swap and problem and not self.hotkey.cleanup_blocked and not was_off:
+            if " is taken by the system or another app" in problem:
+                problem = hotkey.STILL_USING.format(new=key_words(seq), old=key_words(before))
+                self._key_line = problem
+            elif problem.endswith(hotkey.WINDOWS_RETRY):
+                problem = problem.removesuffix(hotkey.WINDOWS_RETRY) + f"Still using {key_words(before)}."
                 self._key_line = problem
         if refused_swap and was_off and not self.hotkey.cleanup_blocked:
             problem = previous_feedback
@@ -3150,8 +3241,11 @@ class MainWindow(QMainWindow):
             self.showNormal()
         self._show_again()
 
-    def quit_app(self):
-        """Use the close guard once, including when the window is hidden."""
+    def quit_app(self) -> bool:
+        """Return whether the close guard accepted quitting, even when hidden."""
+        # A nested close() can return True while the first save prompt is open.
+        if self._close_in_progress or self._quitting:
+            return False
         if self._restart_save is not None:
             # A person's quit while the restart waits is an ordinary quit.
             self._restart_save = None
@@ -3159,8 +3253,9 @@ class MainWindow(QMainWindow):
         self._quitting = True
         if self.close():
             QApplication.instance().quit()
-        else:
-            self._quitting = False
+            return True
+        self._quitting = False
+        return False
 
     def send_feedback(self) -> None:
         feedback.FeedbackBox(self).open()
@@ -3301,7 +3396,7 @@ class MainWindow(QMainWindow):
 
     def escape(self) -> None:
         if self.doc.is_editing():
-            self.doc.end_text_edit()
+            self.doc.end_text_edit(fit=True)
         elif self.view._press is None and self.view._handle_drag is None and self.view._before is None:
             self.view.set_tool(Tool.SELECT)
             self.doc.clearSelection()
@@ -3325,6 +3420,7 @@ class MainWindow(QMainWindow):
         """Always the whole marked picture (the button, the menu, a click)."""
         if self.view.gesture_pending():
             return
+        self.doc.end_text_edit(fit=True)
         if self._copy_picture():
             self._exported()
             self._copy_status("Copied — paste it anywhere", 2000)
@@ -3385,8 +3481,8 @@ class MainWindow(QMainWindow):
         """Outside text fields, other apps always receive the whole picture."""
         if self._text_field_edit("copy"):
             return
-        # A drawing tool highlights the last mark automatically. Only a
-        # deliberate selection should become the next editable paste.
+        # In Select, including just after drawing, keep the selected marks
+        # editable for Paste inside Annotshot as well.
         if self.view.tool is Tool.SELECT and self.doc.selected():
             if self._gesture_live():
                 return
@@ -3413,7 +3509,7 @@ class MainWindow(QMainWindow):
         not an export: the save/discard decision is unchanged."""
         if self._gesture_live():
             return False
-        self.doc.end_text_edit()
+        self.doc.end_text_edit(fit=True)
         items = self.doc.selected()
         if not items:
             return False
@@ -3474,6 +3570,14 @@ class MainWindow(QMainWindow):
             action.setEnabled(getattr(self, "state_name", "") == "editor"
                               and aclip.current() is not None)
 
+    def _clipboard_changed(self):
+        # A pending copy of the previous picture can notify us after _bind.
+        # Ignore a late signal only if a native counter proves nothing changed.
+        baseline = self._reopen_clipboard
+        if not baseline or baseline != aclip.change_number():
+            self._reopen_clipboard = None
+        self._sync_paste()
+
     def _copy_picture(self, *, automatic=False, capture=False, objects=None) -> bool:
         """The existing image payload, plus an opaque per-document marker."""
         global _last_clipboard_copy
@@ -3504,7 +3608,7 @@ class MainWindow(QMainWindow):
             if objects is not None:
                 if aclip.current() is not objects:
                     return False
-            elif not self._clipboard_still_ours():
+            elif not self._can_auto_copy():
                 return False
         if objects is not None:
             aclip.attach(mime, pixels, objects)
@@ -3512,6 +3616,7 @@ class MainWindow(QMainWindow):
             # Keep editable paste available across captures. Other apps
             # receive the latest whole picture as usual.
             aclip.carry_forward(mime, pixels)
+        self._reopen_clipboard = None
         doc._clipboard_changes = doc.changes
         doc._clipboard_image = pixels
         _last_clipboard_copy = (doc._clipboard_token, pixels)
@@ -3538,8 +3643,19 @@ class MainWindow(QMainWindow):
         # with different pixels is insufficient; image equality alone too.
         return aclip.same_pixels(mime.imageData(), doc._clipboard_image)
 
+    def _can_auto_copy(self) -> bool:
+        if not self.quick_copy():
+            self._reopen_clipboard = None
+            return False
+        if self._reopen_clipboard is not None:
+            if self._reopen_clipboard == aclip.change_number():
+                return True
+            self._reopen_clipboard = None
+            return False
+        return self._clipboard_still_ours()
+
     def _schedule_auto_copy(self, *_):
-        if self.quick_copy() and self._clipboard_still_ours():
+        if self._can_auto_copy():
             self._auto_copy_timer.start()
 
     def _auto_copy_tick(self):
@@ -3555,15 +3671,17 @@ class MainWindow(QMainWindow):
         # neither the timer nor the change counter can tell us to flush.
         # Finish the edit before checking the generation. This also keeps
         # the caret and selection out of the image and commits it for Recent.
-        if self.doc.is_editing() and self.quick_copy() and self._clipboard_still_ours():
-            self.doc.end_text_edit()
+        if self.doc.is_editing() and self._can_auto_copy():
+            self.doc.end_text_edit(fit=True)
         self._auto_copy_timer.stop()
         self._auto_copy_if_ours()
 
     def _auto_copy_if_ours(self):
         if (self.view.gesture_pending()
+                # No committed edit, or the first one was undone before copying.
+                or (self._reopen_clipboard is not None and not self.doc.undo_stack.index())
                 or self.doc.changes == getattr(self.doc, "_clipboard_changes", None)
-                or not self.quick_copy() or not self._clipboard_still_ours()):
+                or not self._can_auto_copy()):
             return
         if not self._copy_picture(automatic=True):
             return
@@ -3630,7 +3748,7 @@ class MainWindow(QMainWindow):
         has, without asking; otherwise (the button, Ctrl+Shift+S, no file
         yet) the Save dialog."""
         key = self.a_save.take_key()
-        self.doc.end_text_edit()
+        self.doc.end_text_edit(fit=True)
         first = self.a_save.shortcuts()[:1]
         if self.doc.path and key is not None and first and key == first[0]:
             return self._save_editable(self.doc.path)
@@ -3640,7 +3758,7 @@ class MainWindow(QMainWindow):
         """The Save dialog. A picture type saves the picture with every edit;
         the .annotshot type saves the editable file. The chosen type wins over a
         typed extension; the last type chosen is preselected next time."""
-        self.doc.end_text_edit()
+        self.doc.end_text_edit(fit=True)
         return self._save_dialog(self.doc)
 
     @staticmethod
@@ -3994,7 +4112,7 @@ class MainWindow(QMainWindow):
         except Exception as e:          # never a bare traceback from Open
             self._warn(open_warning(path, e))
             return False
-        if not self._bind(doc):
+        if not self._bind(doc, reopened=True):
             doc.deleteLater()
             return False
         self._remember("project", path)
@@ -4095,6 +4213,16 @@ class MainWindow(QMainWindow):
         return "cancel"
 
     def closeEvent(self, event):
+        if self._close_in_progress:
+            event.ignore()
+            return
+        self._close_in_progress = True
+        try:
+            self._handle_close(event)
+        finally:
+            self._close_in_progress = False
+
+    def _handle_close(self, event):
         self.end_key_interaction()
         if self._restart_save is not None:
             self._restart_save = None

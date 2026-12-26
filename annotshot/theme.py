@@ -45,6 +45,7 @@ DERIVED = {
     "hover": "border", "pressed": "border-strong",
     "checked-text": "icon-checked",
     "accent-border": "accent-pressed",
+    "expand-text": "accent-text",
     "outline-bg": "accent-soft", "outline-border": "accent-soft-border",
     "outline-hover": "accent-soft-border",
     "bar-props": "surface-2", "bar-props-line": "border",
@@ -135,6 +136,7 @@ THEMES = {
         "text": "#DDE4EB", "text-dim": "#9AA7B4", "text-disabled": "#5F6B77",
         "border": "#39434E", "border-strong": "#4A5662",
         "accent": "#3B9CF0", "accent-text": "#FFFFFF",
+        "expand-text": "#12171C",
         "accent-hover": "#4EA8F5", "accent-pressed": "#2F86D3",
         "accent-soft": "#1B3350", "accent-soft-border": "#2E5680",
         "canvas": "#12171C", "hint": "#6F7C89",
@@ -217,6 +219,11 @@ QToolBar#tools QToolButton#qt_toolbar_ext_button {
 QToolBar#properties { background: @bar-props; border-bottom: 1px solid @bar-props-line;
                       padding: 0px; }
 QScrollArea#stripScroll { background: transparent; border: none; }
+QToolButton#expandCanvas[clipped="true"] {
+    color: @expand-text; background: @accent; border: 1px solid @accent-border;
+    border-radius: 5px; font-weight: 600; padding: 3px 6px; }
+QToolButton#expandCanvas[clipped="true"]:hover { background: @accent-hover; }
+QToolButton#expandCanvas[clipped="true"]:pressed { background: @accent-pressed; }
 QLabel#fieldLabel { color: @field-label; font-size: @small-px; }
 QLabel#fieldValue { color: @field-text; }
 QLabel#objectHeading { color: @heading; font-weight: 600; }

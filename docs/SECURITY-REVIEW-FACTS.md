@@ -1,6 +1,19 @@
 # Annotshot 0.4.5 — security review
 
-**Scope.** The source review below covers 0.4.5. The installer and certificate measurements come from the 0.4.2 release. Each release has its own installers and signatures.
+**Scope.** The source review below covers 0.4.5. The two sections on later changes are outside that review. The installer and certificate measurements come from the 0.4.2 release. Each release has its own installers and signatures.
+
+## Changes in 0.4.7
+
+With automatic copying on, the first edit after reopening a picture copies the whole screenshot unless the clipboard has changed since opening. Later edits refresh it while Annotshot still owns the copy.
+
+With commands off, Annotshot still reads the JSON job file and creates a sibling result folder for the status or refusal receipt. Editing and screen capture require their respective switches.
+
+- Local programs can invoke the app with `--agent` and one absolute JSON request path. The Windows Store manifest adds the `annotshot-agent.exe` execution alias. No service, listening port, model, API key or account is required by Annotshot.
+- A probe reports version, package identity presence and feature switches. File inspection and editing require opt-in. Commands work on named PNG or editable files. Results persist beside the request and may include original pixels, previews, file paths and annotation text. Keep job folders private. The normal Recent expiry setting does not cover them.
+- Interactive assistant capture also requires a separate opt-in. The person selects a window or an area, then approves the exact picture. Window previews and crops can reveal covered content. Crops from a display include visible overlaps. A crop saves only the selected pixels in both files. Window matching runs locally. No unattended capture mode is provided. An assistant that can drive a desktop should leave consent dialogs to the person.
+- The optional skill files teach local clients how to use the executable. The settings apply to any caller under that user. They do not authenticate a particular client or constrain what another program can already read, copy or transmit. Assess the assistant and its provider separately.
+- On Mac, a request started through Launch Services can use the file permissions you granted to Annotshot. Consider which folders Annotshot can read before turning on local commands.
+- Setting `ANNOTSHOT_DISABLE_AGENTS=1` in the launching environment disables editing and capture in that process. A caller that can change its environment can omit it. Use operating system controls for enforceable deployment restrictions.
 
 ## Changes in 0.4.6
 
@@ -38,6 +51,7 @@ Runtime network traffic from dependencies and external handlers has not been tes
 
 ## Permissions and opened files
 The app contains no administrator-elevation request and requests Screen Recording permission on macOS.
+Assistant window capture uses the bundled libAnnotshotWindow.dylib with ScreenCaptureKit on macOS 14 or later. On Windows it checks for a responsive window with a no-op message before requesting a draw into a memory bitmap with PrintWindow. Neither path substitutes a display crop when the window cannot be read. The person can choose a visible area separately.
 Its macOS helpers capture windows, open permission settings, check permission in a child process and restart the app through a shell helper.
 Editable projects are ZIP files whose named JSON and PNG contents are read without extracting files to disk.
 The loader imposes no archive-size, decompressed-member-size, image-dimension or item-count limits.

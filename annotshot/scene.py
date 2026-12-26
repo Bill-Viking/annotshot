@@ -17,13 +17,13 @@ import zipfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import (QBuffer, QIODevice, QPointF, QRect, QRectF, Qt,
+from PySide6.QtCore import (QBuffer, QIODevice, QMargins, QPointF, QRect, QRectF, Qt,
                             Signal)
 from PySide6.QtGui import QColor, QImage, QPainter, QUndoStack
 from PySide6.QtWidgets import QGraphicsScene
 
 from .annotation_clipboard import build_items
-from .commands import (AddItems, ChangeProps, Crop, MoveResize, RemoveItems,
+from .commands import (AddItems, ChangeProps, Crop, MoveResize, Reframe, RemoveItems,
                        ZOrder)
 from . import theme
 from .items import DUPLICATE_OFFSET, HANDLE_VIEW_PX, BaseItem, item_from_dict
@@ -36,6 +36,8 @@ LEGACY_FORMATS = ("snagup",)       # files saved before the rename (same zip)
 FORMAT_VERSION = 1
 CANVAS_COLOR = QColor("#E9EDF2")    # Light's quiet grey around the picture
 # (the surround follows the theme: theme.color("canvas"))
+MAX_CANVAS_SIDE = 16_384
+MAX_CANVAS_PIXELS = 40_000_000
 
 
 def blank_image(w: int = 1280, h: int = 720) -> QImage:
@@ -211,19 +213,55 @@ class Document(QGraphicsScene):
         self.update()
 
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
-        painter.fillRect(rect, theme.color("canvas"))   # the chrome, not the picture
+        if not self.rendering:  # leave preview margins in their chosen colour
+            painter.fillRect(rect, theme.color("canvas"))
         if self.rendering or not self.is_placeholder:  # the export: white
             painter.drawImage(QPointF(0, 0), self.base)
+
+    def detail_patch(self, source: QRectF) -> QImage:
+        """Render just the visible detail, including marks covering the base.
+
+        Never re-enter the painting scene. Qt can skip an already painted
+        cover on a second render, exposing the original underneath it.
+        Compose overlapping marks in a separate scene without any lenses.
+        """
+        patch = QImage(source.size().toSize(), QImage.Format_RGB32)
+        patch.fill(Qt.white)
+        visible = source.intersected(self.sceneRect())
+        if visible.isEmpty() or patch.isNull():
+            return patch
+        detail = QGraphicsScene()
+        detail.rendering = True
+        detail.setSceneRect(visible)
+        # A spatial query during a Qt paint can omit already visited items.
+        # Enumerate the stack and intersect its bounds ourselves.
+        for item in self.annotation_items():
+            if item.KIND != "magnify" and visible.intersects(item.sceneBoundingRect()):
+                detail.addItem(item.clone())
+        with QPainter(patch) as painter:
+            painter.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+            target = visible.translated(-source.topLeft())
+            painter.drawImage(target, self.base, visible)
+            detail.render(painter, target, visible, Qt.IgnoreAspectRatio)
+        detail.clear()
+        return patch
 
     # -- item queries -----------------------------------------------------
     def annotation_items(self) -> list[BaseItem]:
         """Every annotation item, bottom to top."""
-        return sorted((i for i in self.items() if isinstance(i, BaseItem)),
-                      key=lambda i: i.zValue())
+        # Qt also knows the stacking order for equal z values. Sorting its
+        # default top-first list by z would reverse ties in a lens or save.
+        return [i for i in self.items(Qt.AscendingOrder) if isinstance(i, BaseItem)]
 
     def selected(self) -> list[BaseItem]:
-        return sorted((i for i in self.selectedItems()
-                       if isinstance(i, BaseItem)), key=lambda i: i.zValue())
+        items = [i for i in self.selectedItems() if isinstance(i, BaseItem)]
+        if len(items) < 2:
+            return items
+        # selectedItems() has no defined order. Older files can have tied
+        # layers, so use the same stacking order as rendering and saving.
+        if len({item.zValue() for item in items}) != len(items):
+            return [item for item in self.annotation_items() if item.isSelected()]
+        return sorted(items, key=lambda item: item.zValue())
 
     def next_z(self) -> float:
         items = self.annotation_items()
@@ -248,9 +286,11 @@ class Document(QGraphicsScene):
     def is_editing(self) -> bool:
         return self.editing_item is not None
 
-    def end_text_edit(self, push: bool = True) -> None:
+    def end_text_edit(self, push: bool = True, fit: bool = False) -> None:
+        """`fit` is for the person's own ways to finish typing: the box then
+        closes around its words. Everything else keeps the drawn size."""
         if self.editing_item is not None:
-            self.editing_item.end_edit(push)
+            self.editing_item.end_edit(push, fit=fit)
 
     def commit_text_edit(self, item, text: str, geom_before) -> None:
         self.undo_stack.push(ChangeProps(
@@ -410,6 +450,32 @@ class Document(QGraphicsScene):
         if r.width() < 1 or r.height() < 1 or r == self.base.rect():
             return False
         self.undo_stack.push(Crop(self, r))
+        return True
+
+    def expanded_rect(self, margins: QMargins) -> QRect:
+        """The future page in old coordinates. Check before Qt allocates it."""
+        l, t, r, b = margins.left(), margins.top(), margins.right(), margins.bottom()
+        width, height = self.base.width(), self.base.height()
+        if max(width, height) > MAX_CANVAS_SIDE or width * height >= MAX_CANVAS_PIXELS:
+            raise ValueError("This picture is already at the canvas size limit. Crop it first to add space.")
+        w, h = width + l + r, height + t + b
+        if (min(l, t, r, b) < 0 or max(w, h) > MAX_CANVAS_SIDE
+                or w * h > MAX_CANVAS_PIXELS):
+            raise ValueError("Use smaller margins. The limit is 16,384 px per side and 40 megapixels.")
+        return QRect(-l, -t, w, h)
+
+    def expand_canvas(self, margins: QMargins, colour=Qt.white) -> bool:
+        if margins.isNull():
+            return False
+        rect = self.expanded_rect(margins)
+        base = QImage(rect.size(), QImage.Format_RGB32)
+        if base.isNull():
+            raise MemoryError("Not enough memory for this canvas. Try smaller margins.")
+        base.fill(colour)
+        with QPainter(base) as painter:
+            painter.drawImage(-rect.topLeft(), self.base)
+        self.end_text_edit()
+        self.undo_stack.push(Reframe(self, rect, base, "Expand canvas"))
         return True
 
     # -- export -----------------------------------------------------------

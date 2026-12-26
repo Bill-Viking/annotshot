@@ -1,6 +1,4 @@
-"""s75 drawing: Text is an armed I-beam tool whose drag shows a live outline,
-every drawing tool stays armed after a placement (Crop stays one-shot), and a
-press elsewhere while typing finishes that text and starts the next one.
+"""Return to Select after a successful placement. Keep the new mark editable.
 
 Offscreen only, real mouse/key gestures through QTest on the real window.
 """
@@ -134,20 +132,20 @@ def test_text_tool_shows_ibeam_over_blank_canvas_others_keep_cross(window):
     assert hover(w, (200, 150)) == Qt.ArrowCursor
 
 
-def test_ibeam_stays_after_placing_and_when_pointer_leaves_a_typing_box(window):
+def test_ibeam_for_active_editor_and_select_cursor_outside(window):
     w = window
     pick(w, Tool.TEXT)
     click(w, (40, 40))
-    assert w.doc.is_editing()
-    assert hover(w, (500, 300)) == Qt.IBeamCursor        # blank: the next one
-    # Over an existing mark while typing elsewhere: no move cursor offered.
+    assert w.doc.is_editing() and checked(w) == [Tool.SELECT]
+    assert w.doc.editing_item.editor.cursor().shape() == Qt.IBeamCursor
+    assert hover(w, (500, 300)) == Qt.ArrowCursor
     w.doc.end_text_edit()
     pick(w, Tool.RECT)
     drag(w, (400, 200), (520, 300))
     pick(w, Tool.TEXT)
     click(w, (40, 40))
     assert w.doc.is_editing()
-    assert hover(w, (450, 250)) == Qt.IBeamCursor
+    assert hover(w, (450, 250)) == Qt.SizeAllCursor
 
 
 # -- click types at once -------------------------------------------------------
@@ -168,7 +166,7 @@ def test_click_places_default_geometry_and_types_immediately(window):
     assert w.doc.undo_stack.count() == count + 2
     assert [w.doc.undo_stack.text(i) for i in range(count, count + 2)] == \
         ['Add Text', 'Edit text']
-    assert checked(w) == [Tool.TEXT] and w.view.tool is Tool.TEXT
+    assert checked(w) == [Tool.SELECT] and w.view.tool is Tool.SELECT
 
 
 def test_drag_sets_the_box_and_typing_follows(window):
@@ -177,7 +175,7 @@ def test_drag_sets_the_box_and_typing_follows(window):
     drag(w, (100, 100), (300, 180))
     item = w.doc.annotation_items()[0]
     assert item.geom()[:3] == (100, 100, 200) and item.geom()[3] >= 80
-    assert w.doc.is_editing() and checked(w) == [Tool.TEXT]
+    assert w.doc.is_editing() and checked(w) == [Tool.SELECT]
     type_text(w, 'a b c d e f g h i j k l m n o p')
     assert item.geom()[:3] == (100, 100, 200)           # width is the drag's
     assert w.doc.undo_stack.count() == 1
@@ -190,6 +188,7 @@ def test_chosen_style_is_kept_for_each_new_text(window, monkeypatch):
                                         fill_color='#00FFFFFF', bold=True)
     click(w, (40, 40))
     type_text(w, 'one')
+    pick(w, Tool.TEXT)
     click(w, (300, 200))
     second = w.doc.editing_item
     assert second is not w.doc.annotation_items()[0]
@@ -288,25 +287,44 @@ def test_no_outline_for_other_tools(window):
 
 
 # -- consecutive placements -------------------------------------------------
-@pytest.mark.parametrize('tool', [Tool.RECT, Tool.ELLIPSE, Tool.ARROW,
-                                  Tool.HIGHLIGHT, Tool.PEN, Tool.CALLOUT])
-def test_tools_stay_armed_and_checked_for_repeated_placements(window, tool):
+@pytest.mark.parametrize('tool', [Tool.RECT, Tool.ELLIPSE, Tool.ARROW, Tool.HIGHLIGHT,
+                                  Tool.PEN, Tool.CALLOUT, Tool.TEXT, Tool.MAGNIFY])
+def test_each_mark_returns_to_select_and_next_drag_cannot_draw(window, tool):
     w = window
     pick(w, tool)
-    spots = [((40, 40), (160, 110)), ((240, 150), (370, 250)), ((60, 200), (180, 300))]
-    for i, (a, b) in enumerate(spots, 1):
-        drag(w, a, b)
-        assert len(w.doc.annotation_items()) == i
-        assert w.view.tool is tool and checked(w) == [tool]
-        if tool is Tool.CALLOUT:
-            assert w.doc.is_editing()
-            w.escape()
-            assert w.view.tool is tool and checked(w) == [tool]
-    assert w.doc.undo_stack.count() >= 3
-    for i in range(3):
-        w.doc.undo_stack.undo()
-    assert w.doc.annotation_items() == []
-    assert w.view.tool is tool
+    drag(w, (40, 40), (90, 75))
+    item, = w.doc.annotation_items()
+    assert w.view.tool is Tool.SELECT and checked(w) == [Tool.SELECT]
+    assert w.doc.selected() == [item] and w.doc.show_handles and w.view.isInteractive()
+    if tool in (Tool.TEXT, Tool.CALLOUT):
+        assert w.doc.editing_item is item
+        type_text(w, 'x')
+        w.escape()
+        assert w.doc.selected() == [item]
+    saved = item.to_dict()
+    count = w.doc.undo_stack.count()
+    drag(w, (530, 290), (580, 330))
+    assert w.doc.annotation_items() == [item] and item.to_dict() == saved
+    assert w.doc.undo_stack.count() == count
+
+
+def test_next_drag_adjusts_the_arrow_tip_then_moves_the_same_arrow(window):
+    w = window
+    pick(w, Tool.ARROW)
+    drag(w, (50, 50), (200, 50))
+    arrow, = w.doc.annotation_items()
+    assert w.doc.selected() == [arrow]
+    drag(w, (200, 50), (250, 50))
+    assert arrow.geom() == (50, 50, 250, 50)
+    drag(w, (100, 50), (130, 90))
+    assert arrow.geom() == (80, 90, 280, 90)
+    assert w.doc.annotation_items() == [arrow]
+    w.undo()
+    assert arrow.geom() == (50, 50, 250, 50)
+    w.undo()
+    assert arrow.geom() == (50, 50, 200, 50)
+    w.undo()
+    assert not w.doc.annotation_items()
 
 
 def test_arrows_chain_from_the_previous_tip_and_each_undoes_alone(window):
@@ -316,14 +334,16 @@ def test_arrows_chain_from_the_previous_tip_and_each_undoes_alone(window):
     first = w.doc.annotation_items()[0]
     assert w.doc.selected() == [first]
     # Start exactly on the first arrow's tip handle, and on its tail handle.
+    pick(w, Tool.ARROW)
     drag(w, (200, 50), (200, 180))
+    pick(w, Tool.ARROW)
     drag(w, (50, 50), (50, 200))
     arrows = w.doc.annotation_items()
     assert len(arrows) == 3
     assert first.geom() == (50, 50, 200, 50)           # never resized
     assert arrows[1].geom() == (200, 50, 200, 180)
     assert arrows[2].geom() == (50, 50, 50, 200)
-    assert w.view.tool is Tool.ARROW and checked(w) == [Tool.ARROW]
+    assert w.view.tool is Tool.SELECT and checked(w) == [Tool.SELECT]
     w.doc.undo_stack.undo()
     assert len(w.doc.annotation_items()) == 2
     w.doc.undo_stack.undo()
@@ -335,7 +355,9 @@ def test_stacked_highlights_start_on_the_previous_corner(window):
     w = window
     pick(w, Tool.HIGHLIGHT)
     drag(w, (50, 50), (250, 70))
+    pick(w, Tool.HIGHLIGHT)
     drag(w, (50, 70), (250, 90))          # begins on the first band's handle
+    pick(w, Tool.HIGHLIGHT)
     drag(w, (50, 90), (250, 110))
     assert [i.geom() for i in w.doc.annotation_items()] == [
         (50, 50, 200, 20), (50, 70, 200, 20), (50, 90, 200, 20)]
@@ -347,9 +369,10 @@ def test_pen_strokes_repeat_and_click_makes_nothing(window):
     click(w, (100, 100))                   # too short: nothing, still armed
     assert w.doc.annotation_items() == [] and checked(w) == [Tool.PEN]
     drag(w, (40, 40), (200, 90))
+    pick(w, Tool.PEN)
     drag(w, (40, 120), (200, 170))
-    assert len(w.doc.annotation_items()) == 2 and checked(w) == [Tool.PEN]
-    assert w.doc.selected() == []
+    assert len(w.doc.annotation_items()) == 2 and checked(w) == [Tool.SELECT]
+    assert w.doc.selected() == [w.doc.annotation_items()[-1]]
 
 
 def test_crop_stays_one_shot(window):
@@ -363,16 +386,16 @@ def test_crop_stays_one_shot(window):
     assert w.view.tool is Tool.SELECT and checked(w) == [Tool.SELECT]
 
 
-def test_completion_signal_keeps_the_current_tool(window):
+def test_completion_signal_observes_select(window):
     w = window
     seen = []
     w.view.toolDone.connect(lambda: seen.append(w.view.tool))
     pick(w, Tool.RECT)
     drag(w, (40, 40), (160, 110))
-    assert seen == [Tool.RECT]
+    assert seen == [Tool.SELECT]
     pick(w, Tool.CROP)
     drag(w, (100, 50), (400, 250))
-    assert seen == [Tool.RECT, Tool.SELECT]
+    assert seen == [Tool.SELECT, Tool.SELECT]
 
 
 def test_remember_off_new_choice_lasts_one_placement(window):
@@ -383,6 +406,7 @@ def test_remember_off_new_choice_lasts_one_placement(window):
     drag(w, (40, 40), (160, 110))
     assert w.doc.annotation_items()[0].props['stroke_width'] == 9
     assert w.view._once_border == {}
+    pick(w, Tool.RECT)
     drag(w, (200, 40), (300, 110))
     assert w.doc.annotation_items()[1].props['stroke_width'] == 3
 
@@ -417,13 +441,14 @@ def test_press_on_a_handle_while_armed_draws_not_resizes(window):
     drag(w, (40, 40), (160, 110))
     rect = w.doc.annotation_items()[0]
     assert w.doc.selected() == [rect]
+    pick(w, Tool.RECT)
     assert hover(w, (160, 110)) == Qt.CrossCursor
     drag(w, (160, 110), (240, 170))
     assert rect.geom() == (40, 40, 120, 70)
     assert len(w.doc.annotation_items()) == 2
 
 
-def test_properties_change_the_just_placed_mark_while_armed(window, monkeypatch):
+def test_properties_change_the_just_placed_mark_and_are_remembered(window, monkeypatch):
     from PySide6.QtWidgets import QColorDialog
     w = window
     pick(w, Tool.RECT)
@@ -433,40 +458,40 @@ def test_properties_change_the_just_placed_mark_while_armed(window, monkeypatch)
     QTest.mouseClick(w.c_border, Qt.LeftButton)
     settle()
     assert rect.props['stroke_color'] == '#0000FF'
-    assert w.view.tool is Tool.RECT
+    assert w.view.tool is Tool.SELECT
+    pick(w, Tool.RECT)
     drag(w, (240, 150), (370, 250))                    # remembered for the next
     assert w.doc.annotation_items()[1].props['stroke_color'] == '#0000FF'
 
 
 # -- press elsewhere while typing --------------------------------------------
-def test_press_elsewhere_finishes_the_text_and_starts_the_next_on_that_gesture(window):
+def test_press_elsewhere_finishes_text_without_creating_another_box(window):
     w = window
     pick(w, Tool.TEXT)
     click(w, (40, 40))
     first = w.doc.editing_item
     type_text(w, 'first')
-    click(w, (350, 200))                               # ONE click elsewhere
-    items = w.doc.annotation_items()
-    assert len(items) == 2 and first.props['text'] == 'first'
-    second = w.doc.editing_item
-    assert second is items[1] and second.geom()[:2] == (350, 200)
-    type_text(w, 'second')
-    click(w, (60, 300))
-    assert texts(w)[:2] == ['first', 'second'] and len(w.doc.annotation_items()) == 3
-    w.escape()                                         # the blank third goes
-    assert texts(w) == ['first', 'second']
-    assert checked(w) == [Tool.TEXT] and not w.doc.is_editing()
+    click(w, (350, 200))
+    assert w.doc.annotation_items() == [first] and first.props['text'] == 'first'
+    assert not w.doc.is_editing() and checked(w) == [Tool.SELECT]
+    pick(w, Tool.TEXT)
+    click(w, (60, 60))
+    assert w.doc.editing_item is first and checked(w) == [Tool.SELECT]
+    assert w.doc.selected() == [first]
 
 
-def test_press_elsewhere_with_a_drag_sets_the_next_width(window):
+def test_press_elsewhere_with_a_drag_selects_an_existing_mark(window):
     w = window
+    pick(w, Tool.RECT)
+    drag(w, (390, 170), (460, 210))
+    rect, = w.doc.annotation_items()
     pick(w, Tool.TEXT)
     click(w, (40, 40))
     type_text(w, 'one')
-    drag(w, (300, 150), (500, 220))
-    second = w.doc.editing_item
-    assert second.geom()[:3] == (300, 150, 200) and second.props['text'] == ''
-    assert w.doc.annotation_items()[0].props['text'] == 'one'
+    drag(w, (350, 150), (500, 220))
+    assert not w.doc.is_editing() and w.doc.selected() == [rect]
+    assert len(w.doc.annotation_items()) == 2
+    assert w.doc.annotation_items()[1].props['text'] == 'one'
 
 
 def test_press_inside_the_typing_box_places_the_caret_only(window):
@@ -484,6 +509,7 @@ def test_text_edit_undo_redo_after_repeated_text(window):
     pick(w, Tool.TEXT)
     click(w, (40, 40))
     type_text(w, 'one')
+    pick(w, Tool.TEXT)
     click(w, (350, 200))
     type_text(w, 'two')
     w.escape()
@@ -506,12 +532,41 @@ def test_text_edit_undo_redo_after_repeated_text(window):
     assert texts(w) == ['one', 'two']
 
 
-def test_other_buttons_while_typing_only_finish_the_text(window):
+@pytest.mark.parametrize('tool', [Tool.TEXT, Tool.CALLOUT])
+def test_typing_has_a_caret_and_no_resize_targets_until_finished(window, tool):
+    w = window
+    pick(w, tool)
+    click(w, (40, 40))
+    item = w.doc.editing_item
+    corner = item.rect.bottomRight()
+    inside = item.mapToScene(corner - QPointF(1, 1)).toTuple()
+    outside = item.mapToScene(corner + QPointF(2, 2)).toTuple()
+    assert not item.handle_rects() and item.handle_at(corner) is None
+    assert hover(w, inside) == Qt.IBeamCursor
+    assert hover(w, outside) == Qt.ArrowCursor
+    click(w, inside)
+    assert w.doc.editing_item is item
+    type_text(w, 'Note')
+    w.escape()
+    assert w.doc.selected() == [item] and item.props['text'] == 'Note'
+    corner = item.rect.bottomRight()
+    assert item.handle_at(corner) == 4
+    point = item.mapToScene(corner).toTuple()
+    assert hover(w, point) == Qt.SizeFDiagCursor
+    width = item.rect.width()
+    drag(w, point, (point[0] + 30, point[1] + 20))
+    assert item.rect.width() == width + 30
+    w.undo()
+    assert item.rect.width() == width
+
+
+@pytest.mark.parametrize('button', [Qt.MiddleButton, Qt.RightButton])
+def test_other_buttons_while_typing_only_finish_the_text(window, button):
     w = window
     pick(w, Tool.TEXT)
     click(w, (40, 40))
     type_text(w, 'x')
-    QTest.mouseClick(w.view.viewport(), Qt.MiddleButton, pos=vp(w, (400, 250)))
+    QTest.mouseClick(w.view.viewport(), button, pos=vp(w, (400, 250)))
     settle()
     assert not w.doc.is_editing() and len(w.doc.annotation_items()) == 1
 
@@ -528,14 +583,12 @@ def test_blank_text_is_taken_back_with_its_undo_step(window):
     assert w.doc.annotation_items() == [] and not w.doc.is_editing()
     assert stack.count() == count and not stack.canRedo()
     assert stack.isClean() == clean
+    pick(w, Tool.TEXT)
     click(w, (40, 40))
-    click(w, (300, 200))                      # finishing by the next press
-    click(w, (50, 300))
-    assert len(w.doc.annotation_items()) == 1
-    assert stack.count() == count + 1         # only the live (blank) one
-    w.escape()
+    assert stack.count() == count + 1
+    click(w, (400, 200))
     assert w.doc.annotation_items() == [] and stack.count() == count
-    assert checked(w) == [Tool.TEXT]
+    assert checked(w) == [Tool.SELECT]
 
 
 def test_blank_text_dropped_when_the_tool_is_changed_or_saved(window):
@@ -559,6 +612,7 @@ def test_text_with_content_or_a_style_change_or_callout_is_kept(window, monkeypa
     w.escape()
     assert texts(w) == ['x']
     # A style change made while the new text is still empty keeps it.
+    pick(w, Tool.TEXT)
     click(w, (300, 200))
     monkeypatch.setattr(QColorDialog, 'getColor', lambda *a, **k: QColor('#0000FF'))
     QTest.mouseClick(w.c_border, Qt.LeftButton)
@@ -592,9 +646,9 @@ def test_tool_letters_type_while_text_is_armed_and_typing(window):
     w = window
     pick(w, Tool.TEXT)
     click(w, (40, 40))
-    type_text(w, 'vtbreahpc')                          # every tool's letter
-    assert w.doc.editing_item.editor.toPlainText() == 'vtbreahpc'
-    assert w.view.tool is Tool.TEXT and checked(w) == [Tool.TEXT]
+    type_text(w, 'vtbreahpmc')                         # every tool's letter
+    assert w.doc.editing_item.editor.toPlainText() == 'vtbreahpmc'
+    assert w.view.tool is Tool.SELECT and checked(w) == [Tool.SELECT]
 
 
 def test_shortcut_letter_picks_tool_when_not_typing(window):
@@ -606,9 +660,11 @@ def test_shortcut_letter_picks_tool_when_not_typing(window):
     assert w.view.tool is Tool.TEXT and checked(w) == [Tool.TEXT]
     click(w, (40, 40))
     type_text(w, 'r')
-    assert w.view.tool is Tool.TEXT
+    assert w.view.tool is Tool.SELECT
     w.escape()
-    w.escape()                                        # second Escape: Select
+    assert w.doc.selected()
+    w.escape()
+    assert not w.doc.selected()
     assert w.view.tool is Tool.SELECT and checked(w) == [Tool.SELECT]
 
 
@@ -623,14 +679,15 @@ def test_escape_during_a_drag_is_not_the_windows_escape(window):
     assert len(w.doc.annotation_items()) == 1
 
 
-def test_callout_repeat_press_elsewhere_starts_next(window):
+def test_callout_repeat_requires_explicit_pick(window):
     w = window
     pick(w, Tool.CALLOUT)
     click(w, (60, 60))
     type_text(w, 'a')
+    pick(w, Tool.CALLOUT)
     click(w, (350, 200))
     type_text(w, 'b')
     w.escape()
-    assert texts(w) == ['a', 'b'] and checked(w) == [Tool.CALLOUT]
+    assert texts(w) == ['a', 'b'] and checked(w) == [Tool.SELECT]
     pick(w, Tool.SELECT)
     assert checked(w) == [Tool.SELECT]

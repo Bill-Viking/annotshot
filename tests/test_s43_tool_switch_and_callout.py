@@ -130,7 +130,7 @@ def test_switch_rectangle_to_arrow(window, monkeypatch, tmp_path, via):
         assert rect.props['opacity'] == slider.value() / 100
     original, saved_rect = rect.to_dict(), dict(w.view.tool_defaults['rect'])
     assert w.doc.selected() == [rect]
-    assert w.view.tool is Tool.RECT and w.tool_actions[Tool.RECT].isChecked()
+    assert w.view.tool is Tool.SELECT and w.tool_actions[Tool.SELECT].isChecked()
     assert w.sel_heading.text() == 'This rectangle'
     assert w.view.selected_handle_at(QPointF(220, 130))[0] is rect
     assert w.grab().save(str(tmp_path / 'rectangle-selected.png'))
@@ -176,7 +176,7 @@ def test_switch_rectangle_to_arrow(window, monkeypatch, tmp_path, via):
     assert arrow.geom() == (220, 130, 400, 130)
     assert rect.to_dict() == original
     assert (arrow.props['stroke_color'], arrow.props['stroke_width']) == ('#0000FF', 8)
-    assert w.view.tool is Tool.ARROW and w.tool_actions[Tool.ARROW].isChecked()
+    assert w.view.tool is Tool.SELECT and w.tool_actions[Tool.SELECT].isChecked()
     assert w.sel_heading.text() == 'This arrow' and w.doc.selected() == [arrow]
     exported = w.doc.render_image()
     expected_red = QColor('#E53935')
@@ -209,6 +209,8 @@ def test_neighbours_explicit_pick_and_completion(window, tool, selection):
     old = ITEM_FOR_TOOL[tool]()
     if tool is Tool.PEN:
         old.set_points([(40, 40), (220, 130)])
+    elif tool is Tool.MAGNIFY:
+        old.set_geom((40, 40, 120, 120, 220, 130))
     else:
         old.set_geom((40, 40, 220, 130))
     items = [old]
@@ -224,6 +226,8 @@ def test_neighbours_explicit_pick_and_completion(window, tool, selection):
     assert w.doc.selected() == []
     if tool is Tool.TEXT:
         assert w.sel_heading.text() == 'Click to type\nDrag to set width'
+    elif tool is Tool.MAGNIFY:
+        assert w.sel_heading.text() == 'Click for 3×\nDrag around detail'
     else:
         assert w.sel_heading.text().startswith('New ')
     assert w.view.tool is tool
@@ -236,8 +240,8 @@ def test_neighbours_explicit_pick_and_completion(window, tool, selection):
     new = only_new(w, items)
     assert [i.to_dict() for i in items] == saved
     assert w.doc.undo_stack.count() == count + 1
-    assert w.view.tool is tool
-    assert w.doc.selected() == ([] if tool is Tool.PEN else [new])
+    assert w.view.tool is Tool.SELECT
+    assert w.doc.selected() == [new]
     assert w.doc.is_editing() == (tool in (Tool.TEXT, Tool.CALLOUT))
     if tool in (Tool.TEXT, Tool.CALLOUT):
         assert new.editor.hasFocus()
@@ -277,6 +281,7 @@ def test_neighbours_crop_and_deliberate_context_target(window):
     assert w.doc.selected() == []
     menu = w.view.context_menu_at(w.view.mapFromScene(QPointF(100, 40)))
     assert menu is not None and w.doc.selected() == [rect]
+    assert w.view.tool is Tool.SELECT and w.tool_actions[Tool.SELECT].isChecked()
     assert w.a_dup in menu.actions() and w.a_delete in menu.actions()
     w.a_dup.trigger()
     assert len(w.doc.annotation_items()) == 2
@@ -297,9 +302,9 @@ def test_neighbours_typing_letter_and_toolbar_commit_once(window, tool):
     assert item.editor.hasFocus()
     focused_text(w, 'a brave callout')
     assert item.editor.toPlainText() == 'a brave callout'
-    assert w.doc.is_editing() and w.view.tool is tool
+    assert w.doc.is_editing() and w.view.tool is Tool.SELECT
     assert w.doc.selected() == [item]
-    assert [t for t, a in w.tool_actions.items() if a.isChecked()] == [tool]
+    assert [t for t, a in w.tool_actions.items() if a.isChecked()] == [Tool.SELECT]
     pick(w, Tool.ARROW)
     assert not w.doc.is_editing() and item.props['text'] == 'a brave callout'
     assert w.doc.undo_stack.count() == count + 1
@@ -1172,8 +1177,8 @@ def test_live_caret_mouse_format_resumes_typing(window, tool, formatting, select
     focused_text(w, 'a')
     expected = 'red a' if selection else 'red ablue'
     assert item.editor.toPlainText() == expected
-    assert w.doc.selected() == [item] and w.view.tool is tool
-    assert w.tool_actions[tool].isChecked()
+    assert w.doc.selected() == [item] and w.view.tool is Tool.SELECT
+    assert w.tool_actions[Tool.SELECT].isChecked()
     assert w.doc.undo_stack.index() == before + 1  # pending typing
     chosen = item.props['font_family' if formatting == 'font' else 'font_px']
     pick(w, Tool.ARROW)
@@ -1265,7 +1270,7 @@ def test_live_format_cancellation_or_later_destination(window, tool, ending):
             w.activateWindow()
             settle()
         assert QApplication.focusWidget() is w.s_width
-        assert w.doc.selected() == [item] and w.view.tool is tool
+        assert w.doc.selected() == [item] and w.view.tool is Tool.SELECT
     finally:
         dialog.hide()
         dialog.deleteLater()

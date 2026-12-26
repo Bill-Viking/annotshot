@@ -268,12 +268,13 @@ def test_action_clash_sentence(window):
 
 @MAC_ONLY
 @pytest.mark.parametrize("backend_type", [hotkey.MacBackend, hotkey.WinBackend])
-def test_system_clash_sentence_without_native_registration(backend_type):
+def test_system_clash_sentence_without_native_registration(backend_type, monkeypatch):
     # Bypass native initialization entirely; exercise each real refusal path.
     backend = backend_type.__new__(backend_type)
     if backend_type is hotkey.MacBackend:
         backend.register_code = lambda *args: -1
     else:
+        monkeypatch.setattr(hotkey.ctypes, "get_last_error", lambda: 1409, raising=False)
         backend._installed = True
         backend._user32 = SimpleNamespace(RegisterHotKey=lambda *args: 0)
     text = backend.register(QKeySequence("Alt+Shift+Space"))

@@ -2,7 +2,7 @@
 Explicit Copy objects shares only marks. Automatic updates respect foreign copies.
 """
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRect, QRectF, Qt
+from PySide6.QtCore import QCoreApplication, QDateTime, QEvent, QPoint, QPointF, QRect, QRectF, Qt
 from PySide6.QtGui import QColor, QImage, QKeySequence, QShortcutEvent, QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
@@ -11,7 +11,7 @@ from annotshot import annotation_clipboard as aclip
 from annotshot import mainwindow, recent
 from annotshot.app import make_app
 from annotshot.items import (ITEM_TYPES, ArrowItem, CalloutItem, EllipseItem,
-                             HighlightItem, PenItem, RectItem, TextBoxItem)
+                             HighlightItem, MagnifyItem, PenItem, RectItem, TextBoxItem)
 from annotshot.mainwindow import MainWindow
 from annotshot.scene import Document
 
@@ -243,9 +243,10 @@ def test_every_kind_pastes_with_style_text_stack_and_geometry(window, qapp):
     pen.set_points([(30, 270), (70, 300), (110, 280)])
     pen.apply_props({"stroke_width": 7})
     originals = [text_box("Hello\nworld"), callout, rect(), EllipseItem(), arrow,
-                 HighlightItem(), pen]
+                 HighlightItem(), pen, MagnifyItem()]
     originals[3].set_geom((200, 120, 100, 70))
     originals[5].set_geom((20, 200, 150, 30))
+    originals[7].set_geom((100, 40, 150, 150, 340, 100))
     assert {i.KIND for i in originals} == set(ITEM_TYPES)
     put(window, *originals)
     window.doc.select_only(originals)
@@ -414,6 +415,173 @@ def test_context_menu_offers_copy_objects_and_paste(window, qapp):
 
 
 # -- automatic refresh --------------------------------------------------------
+def reopen(window, tmp_path, source="file"):
+    doc = Document(base_image())
+    doc.add_items([text_box("May")])
+    if source == "file":
+        path = tmp_path / "May.annotshot"
+        doc.save(path)
+        assert window.open_path(path)
+    else:
+        folder = window.recent_store.folder
+        folder.mkdir(exist_ok=True, parents=True)
+        path = folder / (recent.stamp_name(QDateTime.currentDateTime()) + ".png")
+        assert doc.base.save(str(path))
+        if source == "edited":
+            doc.save(path.with_suffix(".annotshot"))
+        assert window.open_recent(path)
+
+
+@pytest.mark.parametrize("source", ["file", "edited", "png"])
+def test_reopen_first_mark_copies_whole_picture_without_copy_button(window, tmp_path, source):
+    clip = QApplication.clipboard()
+    clip.setText("before opening")
+    reopen(window, tmp_path, source)
+    window.doc.select_only(window.doc.annotation_items())
+    window._copy_on_inactive(Qt.ApplicationInactive)
+    assert clip.text() == "before opening"
+    put(window, rect(330, 200))
+    assert window._auto_copy_timer.isActive()
+    window._copy_on_inactive(Qt.ApplicationInactive)  # paste before the timer
+    assert window._clipboard_still_ours()
+    assert clip_image().convertToFormat(QImage.Format_RGBA8888) == \
+        window.doc.render_image().convertToFormat(QImage.Format_RGBA8888)
+    assert colour(clip_image(), 350, 220) == "#ff0000"
+    window.undo()
+    window._auto_copy_tick()
+    assert colour(clip_image(), 350, 220) == BASE
+    window.redo()
+    window._auto_copy_tick()
+    assert colour(clip_image(), 350, 220) == "#ff0000"
+    clip.setText("later copy")
+    put(window, rect())
+    window._flush_auto_copy()
+    assert clip.text() == "later copy"
+
+
+def test_reopen_first_live_text_fits_and_pastes_on_switch(window, tmp_path):
+    reopen(window, tmp_path)
+    box, = window.doc.annotation_items()
+    width = box.geom()[2]
+    box.start_edit()
+    box.editor.setPlainText("182")
+    window._copy_on_inactive(Qt.ApplicationInactive)
+    assert not window.doc.is_editing() and box.geom()[2] < width
+    assert box.props["text"] == "182"
+    assert clip_image().convertToFormat(QImage.Format_RGBA8888) == \
+        window.doc.render_image().convertToFormat(QImage.Format_RGBA8888)
+
+
+def test_reopen_after_pending_copy_ignores_late_notification(window, tmp_path, monkeypatch):
+    # Windows can post the previous picture's dataChanged after _bind.
+    window.copy_image()
+    put(window, rect())
+    assert window._auto_copy_timer.isActive()
+    monkeypatch.setattr(aclip, "change_number", lambda: 23)
+    reopen(window, tmp_path)
+    assert colour(clip_image(), 90, 80) == "#ff0000"  # previous edit flushed
+    QApplication.clipboard().dataChanged.emit()
+    put(window, rect(330, 200, fill="#0000FF"))
+    window._copy_on_inactive(Qt.ApplicationInactive)
+    assert colour(clip_image(), 350, 220) == "#0000ff"
+    assert window._clipboard_still_ours()
+
+
+@pytest.mark.parametrize("changed", [24, None])
+def test_reopen_native_change_notification_cancels_first_copy(window, tmp_path, monkeypatch, changed):
+    monkeypatch.setattr(aclip, "change_number", lambda: 23)
+    reopen(window, tmp_path)
+    monkeypatch.setattr(aclip, "change_number", lambda: changed)
+    QApplication.clipboard().setText("newer")
+    assert window._reopen_clipboard is None
+    put(window, rect())
+    window._flush_auto_copy()
+    assert QApplication.clipboard().text() == "newer"
+
+
+@pytest.mark.parametrize("changed", [24, None])
+def test_reopen_delayed_clipboard_signal_or_unreadable_counter(window, tmp_path, monkeypatch, changed):
+    # A copy in another app while Qt is busy can precede dataChanged.
+    monkeypatch.setattr(aclip, "change_number", lambda: 23)
+    reopen(window, tmp_path)
+    put(window, rect())
+    render = window.doc.render_image
+
+    def interrupted():
+        image = render()
+        monkeypatch.setattr(aclip, "change_number", lambda: changed)
+        return image
+
+    monkeypatch.setattr(window.doc, "render_image", interrupted)
+    window._auto_copy_tick()
+    assert QApplication.clipboard().text() == "s75 initial clipboard"
+
+
+def test_reopen_disabled_before_open_never_copies(window, tmp_path):
+    window.settings.setValue("capture/copy", False)
+    reopen(window, tmp_path)
+    put(window, rect())
+    window._copy_on_inactive(Qt.ApplicationInactive)
+    assert QApplication.clipboard().text() == "s75 initial clipboard"
+
+
+def test_reopen_timer_then_new_document_does_not_steal_clipboard(window, tmp_path):
+    reopen(window, tmp_path)
+    put(window, rect(330, 200))
+    window._auto_copy_tick()
+    assert colour(clip_image(), 350, 220) == "#ff0000"
+    assert window._bind(Document(base_image()))
+    put(window, rect(330, 200, fill="#0000FF"))
+    window._flush_auto_copy()
+    assert colour(clip_image(), 350, 220) == "#ff0000"
+
+
+@pytest.mark.parametrize("when", ["before", "pending", "render"])
+def test_reopen_newer_copy_wins_even_on_first_edit(window, tmp_path, monkeypatch, when):
+    clip = QApplication.clipboard()
+    reopen(window, tmp_path)
+    if when == "before":
+        clip.setText("newer")
+    put(window, rect(330, 200))
+    if when == "pending":
+        clip.setText("newer")
+    if when == "render":
+        render = window.doc.render_image
+
+        def interrupted():
+            image = render()
+            clip.setText("newer")
+            return image
+
+        monkeypatch.setattr(window.doc, "render_image", interrupted)
+    window._flush_auto_copy()
+    assert clip.text() == "newer"
+    window.undo()
+    window._auto_copy_tick()
+    assert clip.text() == "newer"
+
+
+def test_reopen_off_and_undo_before_timer_leave_clipboard_alone(window, tmp_path):
+    reopen(window, tmp_path)
+    put(window, rect())
+    window.undo()
+    window._flush_auto_copy()
+    assert QApplication.clipboard().text() == "s75 initial clipboard"
+    window.settings.setValue("capture/copy", False)
+    window.redo()
+    window._flush_auto_copy()
+    assert QApplication.clipboard().text() == "s75 initial clipboard"
+
+
+def test_reopen_explicit_copy_objects_stays_objects_only(window, tmp_path):
+    reopen(window, tmp_path)
+    window.doc.select_only(window.doc.annotation_items())
+    assert window.copy_objects()
+    put(window, rect(330, 200))
+    window._flush_auto_copy()
+    assert has_objects() and not has_picture()
+
+
 def test_refresh_respects_explicit_objects_and_an_unrelated_clipboard(window, qapp):
     window.copy_image()
     window.doc.add_items([rect(300, 100, 50, 50, "#0000FF")])
@@ -530,7 +698,10 @@ def test_app_switch_commits_live_words_without_copying_selection_highlight(windo
     assert not window.doc.is_editing()
     assert window.doc.undo_stack.count() == steps + 1
     after = clip_image()
-    assert after != before and colour(after, 100, 200) == "#ff0000"   # the grown box
+    # Six short lines grow down and fit to a single digit across. Sample
+    # inside the left padding, then beyond the new right edge.
+    assert after != before and colour(after, 43, 200) == "#ff0000"
+    assert colour(after, 100, 200) == "#336699"
     # A second flush must not commit the same edit twice.
     window._flush_auto_copy()
     assert not window.doc.is_editing() and window.doc.undo_stack.count() == steps + 1

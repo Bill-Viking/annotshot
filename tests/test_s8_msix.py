@@ -1,6 +1,7 @@
 """MSIX layout, package identity and profile-only automatic writes, offscreen."""
 import ctypes
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -21,6 +22,8 @@ TOOL = ROOT / "tools/make-msix.py"
 NS = {
     "p": "http://schemas.microsoft.com/appx/manifest/foundation/windows10",
     "uap": "http://schemas.microsoft.com/appx/manifest/uap/windows10",
+    "uap5": "http://schemas.microsoft.com/appx/manifest/uap/windows10/5",
+    "desktop4": "http://schemas.microsoft.com/appx/manifest/desktop/windows10/4",
     "rescap": "http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities",
 }
 DEFAULTS = {
@@ -74,7 +77,7 @@ def test_manifest_identity_and_store_contract(dist, tmp_path, values):
         assert f"{key}={value}" in identity_line
     assert "MSIX layout ready" in ready_line
     manifest = ET.parse(out / "AppxManifest.xml").getroot()
-    assert manifest.attrib == {"IgnorableNamespaces": "uap rescap"}
+    assert manifest.attrib == {"IgnorableNamespaces": "uap uap5 desktop4 rescap"}
     assert manifest.find("p:Identity", NS).attrib == {
         "Name": expected["MSIX_IDENTITY_NAME"],
         "Publisher": expected["MSIX_PUBLISHER"],
@@ -107,6 +110,19 @@ def test_manifest_identity_and_store_contract(dist, tmp_path, values):
     assert association.attrib == {"Name": "annotshot"}
     assert association.findtext("uap:DisplayName", namespaces=NS) == "Annotshot editable"
     assert association.findtext("uap:SupportedFileTypes/uap:FileType", namespaces=NS) == ".annotshot"
+    # Store updates move the executable. Windows owns the stable alias and
+    # activates the same windowed binary with the same package identity.
+    alias_extension, = application.findall("p:Extensions/uap5:Extension", NS)
+    assert alias_extension.attrib == {
+        "Category": "windows.appExecutionAlias",
+        "Executable": application.attrib["Executable"],
+        "EntryPoint": application.attrib["EntryPoint"],
+    }
+    aliases, = alias_extension.findall("uap5:AppExecutionAlias", NS)
+    assert aliases.attrib == {f"{{{NS['desktop4']}}}Subsystem": "windows"}
+    alias, = aliases.findall("uap5:ExecutionAlias", NS)
+    assert alias.attrib == {"Alias": "annotshot-agent.exe"}
+    assert (out / alias_extension.attrib["Executable"]).is_file()
     capabilities = list(manifest.find("p:Capabilities", NS))
     assert [(c.tag, c.attrib) for c in capabilities] == [
         (f"{{{NS['rescap']}}}Capability", {"Name": "runFullTrust"})]
@@ -166,6 +182,54 @@ def load_tool(name, path):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.mark.parametrize("change, expected_error", [
+    ({}, None),
+    ({"ok": False}, "probe failed"),
+    ({"app_version": "0.3.1"}, "packaged Annotshot"),
+    ({"packaged": False}, "packaged Annotshot"),
+    ({"protocol": True}, "protocol"),
+    ({"enabled": "false"}, "settings"),
+])
+def test_alias_smoke_check_requires_a_fresh_packaged_receipt(
+        tmp_path, monkeypatch, change, expected_error):
+    from annotshot import __version__
+
+    smoke = load_tool("check_agent_alias", ROOT / "packaging/msix/check_agent_alias.py")
+    alias = tmp_path / "WindowsApps" / "annotshot-agent.exe"
+    pending = []
+
+    def launch(args, *, check, timeout):
+        executable, option, path = args
+        assert executable == str(alias) and option == "--agent"
+        assert check and timeout > 0
+        request = Path(path)
+        assert request.is_absolute() and request.parent.parent == tmp_path
+        assert " " in request.name and not request.name.isascii()
+        assert json.loads(request.read_text(encoding="utf-8")) == {
+            "version": 1, "action": "probe"}
+        output = request.with_suffix(".result")
+        assert not output.exists()
+        pending.append(output)
+
+    def publish(_seconds):
+        output = pending.pop()
+        output.mkdir()
+        result = {"ok": True, "protocol": 1, "packaged": True, "app_version": __version__,
+                  "enabled": False, "capture_enabled": False, **change}
+        (output / "result.json").write_text(json.dumps(result), encoding="utf-8")
+
+    # Simulate a windowed launch that returns before the app writes its reply.
+    monkeypatch.setattr(smoke, "subprocess", SimpleNamespace(run=launch))
+    monkeypatch.setattr(smoke, "time", SimpleNamespace(monotonic=lambda: 0, sleep=publish))
+    if expected_error:
+        with pytest.raises(ValueError, match=expected_error):
+            smoke.check_alias(alias, tmp_path, __version__)
+    else:
+        smoke.check_alias(alias, tmp_path, __version__)
+    assert not pending
+    assert not list(tmp_path.glob("Annotshot probe *"))
 
 
 def test_missing_pillow_says_what_to_install(dist, tmp_path, monkeypatch, capsys):

@@ -20,7 +20,7 @@ def pytest_configure(config):
 
 
 # Every module of the app that builds a QSettings; each test gets its own.
-SETTINGS_MODULES = ("annotshot.mainwindow", "annotshot.theme", "annotshot.capture")
+SETTINGS_MODULES = ("annotshot.mainwindow", "annotshot.theme", "annotshot.capture", "annotshot.agent")
 
 
 @pytest.fixture(autouse=True)
@@ -29,6 +29,8 @@ def private_settings(monkeypatch, tmp_path):
     app's QSettings(...) becomes an ini file in the test's own folder."""
     import importlib
     from PySide6.QtCore import QSettings
+    from annotshot import agent_settings
+    monkeypatch.setattr(agent_settings, "default_home", lambda: tmp_path)
     ini = str(tmp_path / "settings.ini")
     for name in SETTINGS_MODULES:
         monkeypatch.setattr(importlib.import_module(name), "QSettings",

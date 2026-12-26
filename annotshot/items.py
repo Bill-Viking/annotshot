@@ -1,6 +1,5 @@
 """Annotation items: a shared base (selection frame, resize handles, to/from
-dict, clone) and the seven kinds -- text box, callout, rectangle, ellipse,
-arrow, highlight and pen stroke.
+dict, clone) and the annotation tools.
 
 Geometry convention: one scene unit is one pixel of the captured image. A
 box item's scene top-left is its pos() and its local rect is always
@@ -310,6 +309,15 @@ class BaseItem(QGraphicsItem):
         m = self._handle_size() + self._stroke_margin() + 2
         return self.rect.adjusted(-m, -m, m, m)
 
+    def mark_scene_bounds(self) -> QRectF:
+        """Keep stroke and tip bounds, excluding the zoom-dependent selection halo."""
+        pad = self._handle_size() + 2
+        return self.mapRectToScene(self.boundingRect().adjusted(pad, pad, -pad, -pad))
+
+    def canvas_bounds(self) -> QRectF:
+        """Extent for suggesting margins. Keep project validation separate."""
+        return self.mark_scene_bounds()
+
     def body_shape(self) -> QPainterPath:
         path = QPainterPath()
         path.addRect(self.rect)
@@ -381,6 +389,222 @@ class BaseItem(QGraphicsItem):
         super().mouseReleaseEvent(event)
 
 
+class MagnifyItem(BaseItem):
+    """A live circular detail and its source. No second copy of the picture."""
+
+    KIND, LABEL = "magnify", "magnifier"
+    DEFAULT_ZOOM = 3
+    ZOOM_LEVELS = range(1, 11)
+    DEFAULTS = {"stroke_color": "#086DBE", "stroke_width": 3, "opacity": 1.0,
+                "zoom": DEFAULT_ZOOM}
+    COLOR_KEYS = ("stroke_color",)
+    ALIASES = {"border_color": "stroke_color", "border_width": "stroke_width"}
+    MIN_DIAMETER, MAX_DIAMETER = 36, 1200
+    SHOW_FRAME = False
+
+    def __init__(self):
+        super().__init__()
+        self.rect = QRectF(0, 0, 150, 150)
+        self.focus = QPointF(225, 75)
+
+    @classmethod
+    def placement(cls, point, bounds, destination=None, *, zoom=DEFAULT_ZOOM):
+        """Click for the roomiest side or Shift-drag to place the lens."""
+        w, h = bounds.width(), bounds.height()
+        if min(w, h) < cls.MIN_DIAMETER:
+            return None
+        x = min(w - 1, max(0, round(point.x())))
+        y = min(h - 1, max(0, round(point.y())))
+        d = max(cls.MIN_DIAMETER, 6 * round(min(480, 72 + max(w, h) / 6, min(w, h) * .55) / 6))
+        r = d / 2
+        pad = min(8, (min(w, h) - d) / 2)
+        def fit(cx, cy):
+            return (round(min(w - d - pad, max(pad, cx - r))),
+                    round(min(h - d - pad, max(pad, cy - r))))
+        if destination is None:
+            # At 1× both circles are the same size. Leave room for the line.
+            gap = d + 16 if zoom == 1 else d * .95
+            candidates = [fit(x + dx, y + dy) for dx, dy in
+                          ((gap, 0), (-gap, 0), (0, -gap), (0, gap))]
+            def distance(pos):
+                return math.hypot(pos[0] + r - x, pos[1] + r - y)
+            left, top = max(candidates, key=distance)
+            if distance((left, top)) <= r + r / zoom:
+                left, top = max((fit(cx, cy) for cx in (0, w) for cy in (0, h)),
+                                key=distance)
+        else:
+            left, top = fit(destination.x(), destination.y())
+        return left, top, d, d, x, y
+
+    @classmethod
+    def traced(cls, start, end, bounds, *, zoom=DEFAULT_ZOOM):
+        """The drag sizes the source circle. Keep its close-up clear of it."""
+        box = QRectF(start, end).normalized()
+        source_radius = round(max(box.width(), box.height()) / 2)
+        diameter = min(cls.MAX_DIAMETER, max(cls.MIN_DIAMETER,
+                       2 * source_radius * zoom))
+        centre = box.center()
+        x = min(int(bounds.width()) - 1, max(0, round(centre.x())))
+        y = min(int(bounds.height()) - 1, max(0, round(centre.y())))
+        r = diameter // 2
+        separation = r + r / zoom
+        distance = separation + max(16, min(40, r // 2))
+
+        # Try the sides first. A diagonal may fit when a side alone cannot.
+        # The rim needs a little padding. A large lens may cross an edge,
+        # in which case the existing Expand canvas cue offers to make room.
+        w, h = bounds.width(), bounds.height()
+        def fitted(value, length):
+            pad = min(length / 2, r + 6)
+            return min(length - pad, max(pad, value))
+
+        def overflow(pos):
+            left, top = pos
+            return (max(0, 6 - left) + max(0, left + diameter + 6 - w)
+                    + max(0, 6 - top) + max(0, top + diameter + 6 - h))
+
+        candidates = []
+        for dx, dy in ((1, 0), (-1, 0), (0, -1), (0, 1),
+                       (1, -1), (1, 1), (-1, -1), (-1, 1)):
+            cx = fitted(x + dx * distance, w)
+            cy = fitted(y + dy * distance, h)
+            length = math.hypot(cx - x, cy - y)
+            if length >= separation + 10:
+                # Shorten long diagonals, leaving a visible connecting line.
+                scale = min(1, distance / length)
+                # Keep the rim inside when the source is close to an edge.
+                cx = fitted(x + scale * (cx - x), w)
+                cy = fitted(y + scale * (cy - y), h)
+            else:
+                # Preserve the selected detail even on a cramped canvas.
+                scale = distance / math.hypot(dx, dy)
+                cx, cy = x + scale * dx, y + scale * dy
+            pos = round(cx) - r, round(cy) - r
+            candidates.append(pos)
+            if not overflow(pos):
+                break
+        left, top = min(candidates, key=overflow)
+        return left, top, diameter, diameter, x, y
+
+    def geom(self):
+        target = self.mapToScene(self.focus)
+        return (*super().geom(), target.x(), target.y())
+
+    def geom_moved(self, g, dx, dy):
+        return g[0]+dx, g[1]+dy, g[2], g[3], g[4]+dx, g[5]+dy
+
+    def set_geom(self, g):
+        x, y, w, h, sx, sy = map(float, g)
+        if not (self.MIN_DIAMETER <= w == h <= self.MAX_DIAMETER
+                and all(math.isfinite(n) for n in (x, y, sx, sy))):
+            raise ValueError("A magnifier needs a square box between 36 and 1200 px.")
+        super().set_geom((x, y, w, h))
+        self.prepareGeometryChange()
+        self.focus = self.mapFromScene(QPointF(round(sx), round(sy)))
+        self.update()
+
+    def geom_dict(self):
+        g = [_num(v) for v in self.geom()]
+        return {"rect": g[:4], "source": g[4:]}
+
+    def geom_from_dict(self, d):
+        return (*d["rect"], *d["source"])
+
+    def normalize(self, key, value):
+        if key == "zoom":
+            if type(value) is not int or value not in self.ZOOM_LEVELS:
+                raise ValueError("Choose a whole magnification from 1× to 10×.")
+            return value
+        return super().normalize(key, value)
+
+    def apply_props(self, props):
+        if "zoom" in props:
+            # Qt needs the old bounds before the source circle changes size.
+            self.prepareGeometryChange()
+        super().apply_props(props)
+
+    def source_rect(self):
+        r = self.rect.width() / (2 * self.props["zoom"])
+        return QRectF(self.focus.x() - r, self.focus.y() - r, 2*r, 2*r)
+
+    def boundingRect(self):
+        pad = self._handle_size() + 2 + self.props["stroke_width"] / 2 + 2
+        return self.rect.united(self.source_rect()).adjusted(-pad, -pad, pad, pad)
+
+    def body_shape(self):
+        path = QPainterPath()
+        path.setFillRule(Qt.WindingFill)
+        path.addEllipse(self.rect)
+        path.addEllipse(self.source_rect())
+        return path
+
+    def handle_points(self):
+        return [self.focus] + handle_points(self.rect)[1::2]
+
+    def handle_cursor(self, handle):
+        return Qt.CrossCursor if not handle else HANDLE_CURSORS[handle * 2 - 1]
+
+    def drag_handle(self, handle, scene_pos):
+        if handle == 0:
+            self.set_geom((*self.geom()[:4], scene_pos.x(), scene_pos.y()))
+        else:
+            c = self.scene_rect().center()
+            distance = scene_pos - c
+            r = abs(distance.y() if handle % 2 else distance.x())
+            r = min(self.MAX_DIAMETER // 2, max(self.MIN_DIAMETER // 2, round(r)))
+            self.set_geom((c.x()-r, c.y()-r, r*2, r*2, *self.geom()[4:]))
+
+    def mousePressEvent(self, event):
+        super().mousePressEvent(event)
+        # Dragging just the lens keeps the target pinned. A group moves intact.
+        self._pin = (self.mapToScene(self.focus) if self._handle is None
+                     and self.rect.contains(event.pos()) and len(self.scene().selectedItems()) == 1
+                     else None)
+
+    def mouseMoveEvent(self, event):
+        super().mouseMoveEvent(event)
+        if self._pin is not None:
+            self.prepareGeometryChange()
+            self.focus = self.mapFromScene(self._pin)
+            self.update()
+
+    def paint(self, p, option, widget=None):
+        scene = self.scene()
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setBrush(Qt.NoBrush)
+        line = QLineF(self.focus, self.rect.center())
+        source = self.source_rect()
+        width = max(1, self.props["stroke_width"])
+        colour = QColor(self.props["stroke_color"])
+        # A thin contrast rim keeps both ends legible on dark and light pictures.
+        rim = QColor("#172330" if colour.lightness() > 170 else "#ffffff")
+        for ink, weight in ((rim, width + 3), (colour, width)):
+            p.setPen(QPen(ink, weight, Qt.SolidLine, Qt.RoundCap))
+            if line.length() > (source.width() + self.rect.width()) / 2:
+                p.drawLine(line.pointAt(source.width() / (2*line.length())),
+                           line.pointAt(1 - self.rect.width() / (2*line.length())))
+            p.drawEllipse(source)
+        if hasattr(scene, "detail_patch"):
+            # A 150 px lens at 8× spans 18.75 picture pixels. Compose whole
+            # pixels, then sample the exact centred fraction at display time.
+            sample = self.mapRectToScene(source)
+            pixels = QRectF(sample.toAlignedRect())
+            patch = scene.detail_patch(pixels)
+            clip = QPainterPath()
+            clip.addEllipse(self.rect)
+            p.save()
+            p.setClipPath(clip, Qt.IntersectClip)
+            p.setRenderHint(QPainter.SmoothPixmapTransform)
+            p.drawImage(self.rect, patch, sample.translated(-pixels.topLeft()))
+            p.restore()
+        for ink, weight in ((rim, width + 4), (colour, width)):
+            p.setPen(QPen(ink, weight))
+            p.drawEllipse(self.rect)
+        p.restore()
+        self.paint_selection(p)
+
+
 class _TextEditor(QGraphicsTextItem):
     """The child that holds a text box's QTextDocument and edits it."""
 
@@ -390,6 +614,22 @@ class _TextEditor(QGraphicsTextItem):
         self.document().setDocumentMargin(0)
         self.setTextInteractionFlags(Qt.NoTextInteraction)
         self.setAcceptedMouseButtons(Qt.NoButton)
+
+    def boundingRect(self) -> QRectF:
+        """Qt clips the text to this rect. Letters that lean past their line
+        (italics, scripts) may use the padding beside it, or a box closed
+        around its words would cut them. While typing the rect stays tight:
+        Qt draws the typing frame around it."""
+        if self.box.is_editing:
+            return super().boundingRect()
+        pad = self.box.props["padding"]
+        font = self.font()
+        if font.italic():
+            # A large italic j or f can overhang by more than the padding.
+            # Allow an em for paint only. Qt's text shape, the box, and
+            # the line layout still use their original widths.
+            pad = max(pad, font.pixelSize())
+        return super().boundingRect().adjusted(-pad, 0, pad, 0)
 
     def focusOutEvent(self, event):
         super().focusOutEvent(event)
@@ -433,6 +673,11 @@ class TextBoxItem(BaseItem):
     @property
     def is_editing(self) -> bool:
         return self._editing
+
+    def handle_rects(self) -> list[QRectF]:
+        # The same rectangles drive painting, the hit area and handle_at.
+        # While the caret is live, a click in this box edits the text.
+        return [] if self._editing else super().handle_rects()
 
     def _props_changed(self) -> None:
         super()._props_changed()
@@ -493,6 +738,44 @@ class TextBoxItem(BaseItem):
             self.rect.setHeight(need)
             self.update()
 
+    def _lines(self) -> dict[int, QRectF]:
+        """The lines as Qt laid them out: first character -> its place."""
+        doc = self.editor.document()
+        doc.size()                      # finishes a layout still under way
+        lines, block = {}, doc.begin()
+        while block.isValid():
+            layout = block.layout()
+            for i in range(layout.lineCount()):
+                line = layout.lineAt(i)
+                lines[block.position() + line.textStart()] = \
+                    line.naturalTextRect().translated(layout.position())
+            block = block.next()
+        return lines
+
+    def _fit_to_text(self) -> None:
+        """Close the box around the words just typed. The lines break where
+        they did and stay where they were on the picture, so aligned text
+        keeps its anchor. The box never widens; a pointer's tip stays put."""
+        g, before = self.geom(), self._lines()
+        widest = max(before, key=lambda start: before[start].width())
+        tight = math.ceil(before[widest].width()) + 2 * self.props["padding"]
+        for width in (min(tight, g[2]), g[2]):
+            # From a height of 1, _autofit grows to exactly the text's own.
+            self.set_geom((*g[:2], width, 1, *g[4:]))
+            after = self._lines()
+            if after.keys() == before.keys():
+                break                   # else a line moved: keep the width
+        shift = round(before[widest].left() - after[widest].left())
+        self.set_geom((g[0] + shift, *self.geom()[1:]))
+
+    def reached_at(self, point: QPointF) -> bool:
+        """Whether a press at this scene point takes the box, its pointer or
+        a handle, counting the handles that are only away while typing."""
+        local = self.mapFromScene(point)
+        handles = super().handle_rects() if self.isSelected() else ()
+        return (self.body_shape().contains(local)
+                or any(r.contains(local) for r in handles))
+
     def _stroke_margin(self) -> float:
         return float(self.props["border_width"])
 
@@ -522,7 +805,9 @@ class TextBoxItem(BaseItem):
         sc = self.scene()
         if sc is not None and hasattr(sc, "end_text_edit"):
             sc.end_text_edit()
+        self.editor.prepareGeometryChange()     # its rect follows _editing
         self._editing = True
+        self.update()
         self._edit_geom = self.geom()
         ed = self.editor
         ed.setTextInteractionFlags(Qt.TextEditorInteraction)
@@ -544,14 +829,19 @@ class TextBoxItem(BaseItem):
         if sc is not None and hasattr(sc, "editing_item"):
             sc.editing_item = self
 
-    def end_edit(self, push: bool = True, keep_blank: bool = False) -> None:
+    def end_edit(self, push: bool = True, keep_blank: bool = False,
+                 fit: bool = False) -> None:
         """Leave edit mode; push ONE undoable text change if it changed
         (push=False keeps the text without an undo step -- used from inside
         an undo command, where pushing would corrupt the stack). A text box
-        just placed and left blank is taken back, unless keep_blank."""
+        just placed and left blank is taken back, unless keep_blank. With
+        fit (the person finished typing), changed words also close the box
+        around themselves, in the same undo step."""
         if not self._editing:
             return
+        self.editor.prepareGeometryChange()     # its rect follows _editing
         self._editing = False
+        self.update()
         ed = self.editor
         ed.setTextInteractionFlags(Qt.NoTextInteraction)
         ed.setAcceptedMouseButtons(Qt.NoButton)
@@ -571,6 +861,15 @@ class TextBoxItem(BaseItem):
             return
         if new != self.props["text"]:
             if push and sc is not None and hasattr(sc, "commit_text_edit"):
+                if fit and new.strip():
+                    drawn = self.geom()
+                    try:
+                        self._fit_to_text()
+                    except Exception:
+                        # Fitting is optional. Undo a partial resize, keeping
+                        # any height gained while typing and the pointer tip.
+                        if self.geom() != drawn:
+                            self.set_geom(drawn)
                 sc.commit_text_edit(self, new, self._edit_geom)
             else:
                 self.props["text"] = new
@@ -702,6 +1001,10 @@ class _ShapeItem(BaseItem):
 
     def _stroke_margin(self) -> float:
         return float(self.props["stroke_width"])
+
+    def canvas_bounds(self):
+        # Shapes inset their stroke by half its width when painting.
+        return self.scene_rect()
 
     def _draw(self, p: QPainter, r: QRectF) -> None:
         raise NotImplementedError
@@ -961,6 +1264,14 @@ class ArrowItem(BaseItem):
         return (axis.map(QPointF(trim if both else 0, 0)),
                 axis.map(QPointF(length - trim, 0)), heads)
 
+    def canvas_bounds(self):
+        # A solid shaft bounds every dash pattern in constant time. Exclude
+        # the click target and keep the tip's extra width only where it lies.
+        ink = arrow_ink(QLineF(self.p1, self.p2).length(),
+                        float(self.props["stroke_width"]), "solid", self.props["head"],
+                        self.props["head_size"], bool(self.props["both_ends"]))
+        return self.mapToScene(self._axis().map(ink)).boundingRect()
+
     def _stroke_margin(self) -> float:
         line = QRectF(self.p1, self.p2).normalized()
         margin = max(10.0, float(self.props["stroke_width"]) + 6) / 2
@@ -1124,7 +1435,7 @@ class PenItem(BaseItem):
 
 ITEM_TYPES: dict[str, type[BaseItem]] = {
     cls.KIND: cls for cls in (TextBoxItem, CalloutItem, RectItem,
-                              EllipseItem, ArrowItem, HighlightItem, PenItem)}
+                              EllipseItem, ArrowItem, HighlightItem, PenItem, MagnifyItem)}
 
 
 def item_from_dict(d: dict) -> BaseItem:

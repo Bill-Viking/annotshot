@@ -991,6 +991,7 @@ def adapter_refusal(rig,case):
                 lambda *args: (_ for _ in ()).throw(RuntimeError('stub backend unavailable')))
             reason='The capture key could not be set: stub backend unavailable'
         else:
+            rig.monkeypatch.setattr(hotkey.ctypes, 'get_last_error', lambda: 1409, raising=False)
             register=hotkey.WinBackend.register
             def refuse(backend,seq):
                 attempts.append(backend)

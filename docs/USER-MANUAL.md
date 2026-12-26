@@ -1,11 +1,11 @@
 # Annotshot user manual
 
-Wednesday 2026-12-09 · for Annotshot 0.4.6
+For Annotshot 0.4.7
 
 ## Your first screenshot
 
 1. Click **Capture**. Drag over the part of the screen you want and release.
-2. Choose **Text**. Click where you want the note, or drag to set its width. Type your note.
+2. Choose **Text**. Click where you want the note, or drag to set its starting width. Type your note and click away. The box fits the words.
 3. Switch to your message and choose **Paste**. With the default settings, the whole marked screenshot is ready.
 
 If you turned off automatic copying or copied something else, choose **Copy image** before pasting.
@@ -51,31 +51,34 @@ For a silent install or removal, download the MSI from **Releases**. Run the mat
 **Install:**
 
 ```
-msiexec /i Annotshot-0.4.6.msi /qn
+msiexec /i Annotshot-0.4.7.msi /qn
 ```
 
 **Remove:**
 
 ```
-msiexec /x Annotshot-0.4.6.msi /qn
+msiexec /x Annotshot-0.4.7.msi /qn
 ```
 
 ### macOS
 
-1. From **Releases**, choose the macOS zip.
-2. Extract the zip and move **Annotshot.app** to **Applications**.
-
+1. On a Mac with Apple silicon (M1 or newer), download the macOS ZIP from **Releases**.
+2. Double-click the ZIP in Downloads and drag **Annotshot.app** to **Applications**. The app has an ad hoc signature and has not been notarized by Apple. If macOS cannot verify the developer, check the source before using **Open Anyway** in **System Settings → Privacy & Security**. Proceed only if you trust the download. Stop if macOS reports damage or malware.
 3. Open **Annotshot** from **Applications** and click **Capture**. If Annotshot asks for screen recording permission, click **Open System Settings** and turn on screen recording for Annotshot.
 
-   If Annotshot is already on the list and capture is still blocked, remove it from the list, add **Annotshot** again from **Applications**, and switch it on. Annotshot may restart. If capture is still blocked, click **Capture** and choose **Restart Annotshot** when offered.
+   **Capture still fails or shows only wallpaper?** If Annotshot is already on the list and capture is still blocked, remove it from the list, add **Annotshot** again from **Applications**, and switch it on.
+
+   1. In **System Settings → Privacy & Security → Screen & System Audio Recording**, select Annotshot and click **−**. This removes its permission entry.
+   2. Click **+**. In the file chooser, press **Command+Shift+G**, paste `/Applications/Annotshot.app` and press **Return**.
+   3. Click **Open** and switch Annotshot on. If capture is still blocked, click **Capture** and choose **Restart Annotshot** when offered.
 
 ### Linux
 
-1. From **Releases**, choose the Linux zip.
-2. Extract the whole zip and keep the files together.
-3. Start **Annotshot** from the extracted folder.
+1. From **Releases**, choose the Linux ZIP.
+2. Extract the ZIP into a fresh folder and keep the files together.
+3. Start **Annotshot** from the extracted **Annotshot** folder. In a terminal inside that folder, run `./Annotshot`. If permission is denied, run `chmod +x ./Annotshot` once and try again.
 
-The Linux build has not been run by hand. If a capture is blank on Wayland, try an X11 session if your computer offers one.
+Use X11 (Xorg) for screen capture. Capture can be blank on Wayland. You can still open saved projects and use the assistant with a saved PNG. Linux testing so far covers automated checks on Ubuntu.
 
 When you open Annotshot on its own, look for **Capture** at the bottom of the welcome window.
 
@@ -87,15 +90,18 @@ When you open Annotshot on its own, look for **Capture** at the bottom of the we
 
 ### Updating to a new version
 
+- **Microsoft Store** — Save your work and close the Annotshot window. If it stays open, finish saving before continuing. Look for the Annotshot icon near the clock, including the hidden icons. Right-click it and choose **Quit & Open Microsoft Store**. In earlier versions choose **Quit Annotshot**, then open Microsoft Store yourself. If Annotshot has already quit, go straight to the Store. Search for Annotshot and select **Update** if offered. If the Store says Annotshot is in use, quit it and select **Retry**.
 - **Windows installer:** Close Annotshot and run the new installer.
 - **Windows zip:** Close Annotshot, extract the new zip to a separate folder, and start the new copy.
 - **Windows MSI:** An MSI upgrade over an installed copy passed on a Windows machine on 16 November 2026.
-- **macOS:** Choose **Quit Annotshot** (Command+Q). Closing the window can leave Annotshot running. Drag the new **Annotshot.app** into **Applications**, choose **Replace**, then open it from **Applications**. After an update of the unsigned app, capture may need permission again. If Annotshot is already enabled in the screen recording list, remove it, add it again from **Applications**, and switch it on.
+- **macOS:** Choose **Quit Annotshot** (Command+Q). Closing the window can leave Annotshot running. Drag the new **Annotshot.app** into **Applications**, choose **Replace**, then open it from **Applications**. If capture fails after an update, the new copy may need permission again. If Annotshot is already enabled in the screen recording list, remove it, add it again from **Applications**, and switch it on.
 - **Linux:** Close Annotshot and extract the new zip to a separate folder.
 
 ### Removing Annotshot
 
 Before removing Annotshot, keep a copy of any pictures and editable files you want outside the app folder.
+
+Uninstalling Annotshot leaves assistant skills in place. First open **Settings… → AI assistants** and choose **Remove** for each assistant you set up. If you already uninstalled the app, remove only the `annotshot` skill from each assistant’s personal skills. Keep a copy of any instructions you edited. Start a fresh chat afterwards.
 
 - **Windows installer:** Find Annotshot in Windows settings and choose the uninstall option.
 - **Windows zip or Linux:** Remove the extracted app folder.
@@ -121,7 +127,7 @@ If Annotshot receives the press, it reopens and says “Annotshot received your 
 
 **Keep Annotshot running when its window is closed** is on in Settings → Capture. Closing the window keeps your edits, returns to welcome, and hides the window. A registered capture key stays active while the window is closed. A capture brings back the editor. Cancelling with Esc leaves a hidden window hidden.
 
-On macOS, click Annotshot in the Dock to reopen welcome. On Windows, the Annotshot tray icon offers **Capture**, **Open Annotshot**, and **Quit Annotshot**. The tray lists the key only when it is registered for capture. Clicking the icon reopens the window. The first hide shows a message explaining that Annotshot is still running. If the tray is unavailable, closing quits.
+On macOS, click Annotshot in the Dock to reopen welcome. On Windows, the Annotshot tray icon offers **Capture**, **Open Annotshot**, and **Quit Annotshot**. The Microsoft Store edition also offers **Quit & Open Microsoft Store**. The tray lists the key only when it is registered for capture. Clicking the icon reopens the window. The first hide shows a message explaining that Annotshot is still running. If the tray is unavailable, closing quits.
 
 **Quit Annotshot** (Command+Q on macOS) closes the app. Turn off **Keep Annotshot running when its window is closed** to quit when closing the window.
 
@@ -152,7 +158,7 @@ On **Linux**, capture keeps the frozen screen and has no capture bar: drag an ar
 
 The Annotshot window opens in the middle of your screen at a moderate size, never full screen, and it remembers the size you leave it at. After a capture it grows to fit the picture, up to 80 % of your screen; a bigger picture scrolls or zooms inside the window.
 
-The bottom of the window shows the picture's size in pixels and a zoom button. Click the percent for **Fit**, **100 %**, **200 %**, **Zoom in** or **Zoom out**. Fit uses 100 % when the picture already fits. Hold **Ctrl** and turn the mouse wheel to zoom. Zoom changes only your view, never the picture.
+The bottom of the window shows the picture's size in pixels and a zoom button. Click the percent for **Fit**, **100 %**, **200 %**, **Zoom in** or **Zoom out**. Fit uses 100 % when the picture already fits. Hold **Ctrl** and turn the mouse wheel to zoom. See **Keyboard shortcuts** for zoom keys. Zoom changes only your view.
 
 ### Row 1: the picture
 
@@ -172,11 +178,11 @@ These are the default editor shortcuts. On a Mac, use **Command** wherever the t
 
 ### Row 2: the tools and the object buttons
 
-The tools come first: **Select, Text, Callout, Rect, Ellipse, Arrow, Highlight, Pen, Crop**. Next come the buttons for your selection: **Duplicate**, **Front**, **Back** and **Delete**.
+The tools come first: **Select, Text, Callout, Rect, Ellipse, Arrow, Highlight, Pen, Magnify, Crop**. Next come the buttons for your selection: **Duplicate**, **Front**, **Back** and **Delete**.
 
 **Duplicate, Front, Back and Delete show their word beside the icon when there is room.** Undo, Redo and Settings… show an icon; hover over a button to see its name and current shortcut. **Copy image** and **Close picture** keep their words as the window narrows; other labels can become icons, and both bars wrap onto more lines.
 
-Your drawing tool stays selected so you can make several marks in a row. Choose **Select** to move a mark or edit an earlier one. Crop returns to **Select**. Choosing a drawing tool clears the selection and shows that tool’s starting values in the property strip.
+After you place a shape or finish a pen stroke, Annotshot returns to **Select**. The new mark stays selected. Drag it to move it, or change **Head** from **None** to **Filled** or **Open** to turn a line into an arrow. Choose the tool again to make another mark. With **Text** and **Callout**, start typing immediately. Press **Esc** to finish typing. Crop returns to **Select**. Choosing a drawing tool clears the selection and shows that tool’s starting values in the property strip.
 
 ### Row 3: the property strip
 
@@ -187,14 +193,16 @@ By default, drawing tools remember your settings when you reopen Annotshot. When
 ## The tools
 
 - **Select**: click an object to select it, drag it to move it, and pull one of its eight square handles to resize it. An arrow has two handles, one at each end. Drag across empty picture to select several objects; Ctrl+click adds or removes one.
-- **Text** — Click where you want the words and start typing. To set the width yourself, drag instead. An outline follows your pointer until you let go. The box grows taller as you type. Press **Escape** to finish typing. With **Text** active, click existing words to edit them. In **Select**, double-click them. With factory settings, you start with 32-pixel text and no border.
-- **Callout**: a speech bubble. Drag to draw its box (or click once for a ready-sized one) and type, just as in a text box: the same font, size, style, alignment and colors. Its pointer starts below and to the left of the box; select the callout and drag the small square handle at the pointer's end to point at anything. Moving the callout moves the pointer with it; resizing the box leaves the pointer's end where you put it. With factory settings, you start with 32-pixel text and a 4-pixel red outline.
+- **Text** — Click to start typing or drag to set the starting width. The box grows taller as you type. When you change the words, click away or press **Escape** to fit the box around them. The font size, line breaks and padding stay the same. To leave extra space, drag a handle after typing. With **Text** active, click existing words to edit them. In **Select**, double-click them. The default text size is 32 pixels, with no border.
+- **Callout** — Click or drag to place a speech bubble. Type your note and click away or press **Escape**. The bubble fits the words and its pointer stays on the same detail. To point somewhere else, select the callout and drag the small square at the tip. Moving the whole callout moves the pointer with it. The default is 32-pixel text with a 4-pixel red outline.
 - **Rect**: drag to draw a rectangle (red outline, no fill to start).
 - **Ellipse**: drag to draw an ellipse or circle.
 - **Arrow**: drag from the tail to where the arrow should point. The head appears at the end where you let go. With an arrow selected, the strip's **Head** picks Filled, Open (two wings), None or Bar (a crossbar), **Head size** picks Small, Medium or Large (the head grows with the line's width too), and **Both ends** puts the same head at the tail as well.
 - **Highlight**: drag a see-through yellow band over text, like a highlighter pen. The text underneath stays readable.
 - **Pen**: draw freehand while holding the mouse button down.
+- **Magnify** (M) puts a close-up beside a detail. Click a number or drag around it. Choose **Magnification** from **1×** (actual size) to **10×**. The starting setting is **3×**. You can choose it before drawing or change it on a selected magnifier. A higher setting shows less of the picture inside the same circle. The centre stays on the number. When you drag around a detail, the new close-up starts at the selected magnification, between 36 and 1,200 pixels across. For example, a 40-pixel detail at 10× needs a 400-pixel circle. If a circle crosses an edge, click **Expand canvas…** to make room. For a quick close-up at a specific spot, hold **Shift** and drag from the detail to that spot. Drag the close-up to move it. If the circles overlap when you zoom out, move them apart to see the connecting line again. Drag an edge handle to resize the close-up at the same magnification or the centre handle on the original to point elsewhere. The lens follows the picture and its ordinary marks. It ignores other magnifiers. Check the whole result before sharing. An editable file keeps the underlying picture and requires Annotshot 0.4.7 or later to show magnifiers. For older viewers, send a PNG.
 - **Crop**: drag a box. The picture is cut down to that box, and your objects stay where they were on the picture. A crop never deletes an object: any part that now lies outside the picture stays, drawn faded, and you can still select it and drag it back in. The faded part is never in what you copy or save; the picture you get is exactly the cropped picture. Undo brings the full picture back.
+- **Expand canvas…** adds space for notes without shrinking your picture. Right-click the picture and choose **Expand canvas…**. You can also find the button under **Crop** or under **Select** when nothing is selected. If a mark crosses an edge, the button glows until the mark fits. You can click it while the mark is selected. The preview suggests space on the sides that need it. Otherwise it starts with room above and below. Drag a handle or enter the extra pixels for each side. Choose white or dark margins. Check the preview for marks left outside an earlier crop. Those marks can come back into view, but cropped pixels stay gone. Click **Expand canvas**, then use Text or Callout in the new space. Undo removes the expansion in one step.
 
 While you are drawing with any tool, a right-click cancels that drawing.
 
@@ -251,7 +259,7 @@ All four can be undone. With nothing selected, these commands are unavailable an
 
 ## The right-click menu
 
-Right-click the picture to copy it, save it or start another capture. The menu also has **Settings…**, **Help**, **Send feedback…**, **About Annotshot…** and **Quit Annotshot**. Right-click an object for **Copy objects**, **Paste**, **Duplicate**, **Front**, **Back** and **Delete**. While drawing a new object, right-click to cancel the drag.
+Right-click the picture to copy it, save it, choose **Expand canvas…** or start another capture. The menu also has **Settings…**, **Help**, **Send feedback…**, **About Annotshot…** and **Quit Annotshot**. Right-click an object for **Copy objects**, **Paste**, **Duplicate**, **Front**, **Back** and **Delete**. While drawing a new object, right-click to cancel the drag.
 
 ## Recent captures
 
@@ -311,7 +319,11 @@ Choose **Word document** to save a `.docx` with the marked picture centred betwe
 
 Click **Copy image** to put the whole marked screenshot on the clipboard, even if you have selected an object.
 
-With **Copy to the clipboard right after each capture** on, Annotshot keeps that picture up to date, including your latest words when you switch apps or close the picture. You can go straight to another app and paste. If you copy something elsewhere, Annotshot leaves it alone. Click **Copy image** to put the whole picture back. In your message or document, choose **Paste**. If the app cannot paste pictures, use **Save…** to save a **PNG image** you can attach.
+With **Copy to the clipboard right after each capture** on, Annotshot keeps the picture up to date. When you reopen a project or a picture in **Recent captures**, opening it leaves the clipboard alone. Your first edit copies the whole picture with all its marks. If you copy something else after opening the picture, that copy takes priority.
+
+If you switch apps while typing, Annotshot fits the text box or callout around your latest words before updating the clipboard. You can go straight to another app and paste. To fit the box before closing the picture, click outside the box on the picture or press **Escape** first.
+
+If you copy something elsewhere, Annotshot leaves it alone. Click **Copy image** to put the whole picture back. In your message or document, choose **Paste**. If the app cannot paste pictures, use **Save…** to save a **PNG image** you can attach.
 
 An automatic update says **Copied with your marks** followed by your Paste key. If Annotshot could not save your edits automatically, copying your marks to the clipboard leaves the save warning alone. A successful autosave clears the warning if it is still showing.
 
@@ -349,8 +361,8 @@ On a Mac, use the **Command** key wherever this table says Ctrl.
 | Ctrl+, (Comma) | Settings… |
 | F1 | Help |
 | Control+Command+Space on Mac, Ctrl+Alt+Space on Windows | Capture from anywhere |
-| Esc | Stop typing, then clear the selection; in Find annotations, clear the search and return to the picture; during capture, cancel |
-| V / T / B / R / E / A / H / P / C | Select / Text / Callout / Rect / Ellipse / Arrow / Highlight / Pen / Crop |
+| Esc | Finish typing, cancel a tool or clear the selection. In Find annotations, clear the search. During capture, cancel. |
+| V / T / B / R / E / A / H / P / M / C | Select / Text / Callout / Rect / Ellipse / Arrow / Highlight / Pen / Magnify / Crop |
 | Ctrl+0 | Fit |
 | Ctrl+1 | 100 % |
 | Ctrl+= (Equals) / Ctrl+- (Minus) | Zoom in / Zoom out |
@@ -363,13 +375,13 @@ You can change action and tool keys in **Settings…**. Tool letters work with t
 
 Click **Settings…** (the gear at the end of the main bar), or press **Ctrl+, (Comma)**. Annotshot remembers your settings for next time. Click **Close** when you are done.
 
-**Shortcuts.** Each row shows a shortcut you can change. **Capture from anywhere** is first, followed by **Capture**, **Copy image** and **Save…**; click **More shortcuts (24)** for the other rows. Click the key box and press the new key, holding any modifiers with it; the change takes effect at once. Hints below the key box explain which extra key to press. A key that another button already uses is refused, and one line at the bottom names that button. **Reset** puts one row back to Annotshot's own key; **Reset all** puts every row back. To remove an action or tool shortcut, click its small × or click its key box and press **Backspace** or **Delete** alone. Hold a modifier if you want to assign a combination such as **Ctrl+Delete**.
+**Shortcuts.** Each row shows a shortcut you can change. **Capture from anywhere** is first, followed by **Capture**, **Copy image** and **Save…**; click **More shortcuts (25)** for the other rows. Click the key box and press the new key, holding any modifiers with it; the change takes effect at once. Hints below the key box explain which extra key to press. A key that another button already uses is refused, and one line at the bottom names that button. **Reset** puts one row back to Annotshot's own key; **Reset all** puts every row back. To remove an action or tool shortcut, click its small × or click its key box and press **Backspace** or **Delete** alone. Hold a modifier if you want to assign a combination such as **Ctrl+Delete**.
 
 **Capture from anywhere.** One key that starts a capture even while another app is in front. The default capture key is Control+Command+Space on Mac and Ctrl+Alt+Space on Windows. Annotshot comes back if it was minimized and starts a capture with your saved wait and frozen-screen choice. Updates keep your saved key. Click Reset beside Capture from anywhere to use the current default. On some Windows keyboards, AltGr acts like Ctrl+Alt. If AltGr+Space starts capture while you type, choose another capture key or turn it off. On Mac, Control+Command+Space can also open Emoji & Symbols. If the picker opens instead of a capture, or you want the shortcut back for emoji, choose Change key or Turn off from the key button beside Capture. Tick **Off** or press **Backspace** or **Delete** alone in the key box to turn off the capture shortcut. Annotshot remembers the key so you can turn it back on. The small × in this row clears the box for entering a replacement. If the system or another app holds the key you pick, Annotshot keeps the key you had. If no key is registered, the requested key stays selected for retry. The amber key button offers a way to choose another key. Use Ctrl, Alt or Shift (on a Mac: Control, Option, Shift or Command) with a letter, a digit or Space, or an F key alone. On a Mac, keypad keys cannot be used for **Capture from anywhere**. On Windows, use the digit keys above the letters instead of keypad digits. Reset all restores the default capture key and keeps your Off setting. On Linux this row is greyed out: it is not available on Linux yet.
 
 **Capture.** Copying starts on. Minimizing after copying starts off. For **Keep Annotshot running when its window is closed**, see **Closing and quitting**.
 
-- **Copy to the clipboard right after each capture.** On to begin with: paste works at once, with no click on **Copy image**. After you finish adding arrows or text, the copy updates while the clipboard still holds this picture. The picture goes straight to the clipboard; the status line says, for example, "Copied 1280 × 720 — Ctrl+V to paste". After the first copy, you can start another capture without a save prompt if you have made no edits. If you edit a picture that has no editable file, an automatic clipboard update still leaves those changes marked as unsaved.
+- **Copy to the clipboard right after each capture.** On to begin with: paste works at once, with no click on **Copy image**. Reopen a picture and make an edit to copy it again. Later edits update the copy while the clipboard still holds this picture. The picture goes straight to the clipboard; the status line says, for example, "Copied 1280 × 720 — Ctrl+V to paste". After the first copy, you can start another capture without a save prompt if you have made no edits. If you edit a picture that has no editable file, an automatic clipboard update still leaves those changes marked as unsaved.
 - **Then minimize the window.** (Only with the first box on.) After the copy the window goes to the taskbar (the Dock on a Mac). Click Annotshot in the Dock to bring it back. On Windows: Click Annotshot on the taskbar to bring it back.
 
 With both on and the capture key, a screenshot is one key, one drag or window click, and a paste. With **Wait after pick · Off**, releasing the gesture takes the picture.
@@ -382,6 +394,49 @@ With both on and the capture key, a screenshot is one key, one drag or window cl
 - **Dark**: dark slate grey with light text and a brighter blue accent.
 - **Retro**: an amber-on-black terminal look, with the pixel font **VT323** for every word of the app. VT323 comes with Annotshot (nothing to install) and is licensed under the Open Font License.
 
+## Work with a local AI assistant
+
+Suppose a report shows a drop in orders. Give your assistant the chart and ask it to box the May total, add a question and open the editable result. You can move the box or change the question in Annotshot before you share it.
+
+### Set it up once
+
+1. Open **Settings… → AI assistants**. Turn on **Allow local commands** if you want programs on this computer to use Annotshot.
+2. Install the instructions for **Codex** or **Claude Code**, or both. These instructions are called a skill. They tell the assistant when to use Annotshot and how to return a picture you can edit.
+   Choose **Set up** next to each assistant you use. The skill asks your assistant to use Annotshot first for screenshots across all projects unless you name another tool. If screenshot requests are off, it asks how you want to proceed.
+3. Choose **Test connection** to check that Annotshot answers. To check that your assistant has the instructions, start a fresh local chat. Try “Use Annotshot to mark the May total on this PNG and show me the result.” You can also give the assistant a saved Annotshot project. Save your own edits first.
+
+The assistant needs access to the app and the files. Its own permissions still apply. If it misses a request, name Annotshot. A session with skills disabled may need you to point it to the instructions. Hover over **Set up** to see the path. If you move or update the app, choose **Update** if offered, then **Test connection**. Start a new chat. With the Microsoft Store version, check that Windows allows the **annotshot-agent.exe** app execution alias.
+
+### Choose what the assistant can see
+
+Use a local folder with a direct path for jobs. Symbolic links, Windows junctions and network paths can prevent a receipt from reaching the assistant. Skill setup also needs ordinary local directories under your home folder. On Mac, extract the ZIP and move Annotshot.app to Applications before setting up an assistant. Older editable projects can be opened and revised through the same command.
+
+File editing works with assistant capture off. For a new screenshot, turn on **Allow screenshot requests**. Choose what goes in the picture.
+
+On Windows, you pick the window even if you named it in your request. If you have multiple displays, choose the one showing your report.
+
+- **Whole window** is selected first on Windows and on Mac with macOS 14 or later. Hover over a window to see it on its own. Click to preview the entire window, including content hidden behind other windows. Check any parts you couldn’t see before. Some apps can’t supply a complete picture. If the preview is blank or incomplete, cancel.
+- **Part of one window** lets you draw on a report alone. Click the window if it isn’t already selected, then drag around the chart. You can see parts that were hidden behind other windows. Only your crop goes into the saved picture.
+- **Part of the screen** freezes the desktop. Drag around everything you want to include. Anything covering the selection will be in the picture. On Linux and older Macs, this is the available option.
+
+On macOS 14 or later, ask your assistant to open a report and capture its window. When Annotshot finds one matching window, its name is already selected. Choose **Continue to preview** for the whole window or select **Part of one window** to draw on the report. If Annotshot can’t isolate the window, it asks you to choose again.
+
+On Mac, the assistant opens the installed Annotshot app for a capture request. If macOS refuses access, you can capture the picture yourself in Annotshot and give the assistant the saved file.
+
+Check the picture and the destination folder. Enlarge the preview window to see more detail. Select **View at 100%** to see each original pixel and scroll around the picture. Clear the box to fit the whole picture again. Changing the preview leaves the saved picture at its original resolution.
+
+Choose **Share this picture** to give the assistant a saved copy, or **Cancel** to send nothing. Your assistant may send that copy to an online AI service. Each new screenshot needs your approval. The request expires after three minutes.
+
+For several reports, try “Find the Overdue orders table in each of these reports. Box each total and give me the report name and page number. Flag any missing tables.” An assistant with a local document reader can save each table as a PNG for Annotshot to mark. Screenshot requests can stay off. Give your assistant access only to reports you are allowed to share. Annotshot itself accepts PNGs and editable projects for file work.
+
+### Review the result
+
+The assistant can add boxes, ellipses, arrows, highlights, text and callouts. Try “Add space above the chart and put a magnified view of the May total there.” Open editable magnifiers in Annotshot 0.4.7 or later. Ask it to change just the wording to keep your formatting. A longer note can grow downwards. It can also replace or remove a whole mark in a saved copy. Inspect the returned PNG and open the editable project to make further changes. Replacement creates a new mark with its own styling. Transparent areas appear on white. The new picture omits embedded image metadata and colour profiles.
+
+The command leaves your original, clipboard and Recent list alone. The output folder can contain a preview, the editable original with marks and a result file with note text. These files stay until you remove them. Save any work you want to keep first. Opening and editing a result in the ordinary editor uses your usual settings.
+
+**Privacy.** An assistant may send pictures, paths and notes to its provider. Anyone with the project can see under the marks. Choose a private local folder and check what your assistant is allowed to share. Turning off commands stops new editing requests. Removing a skill removes its instructions. Neither action recalls files already shared.
+
 ## Known limits in this first version
 
 - **Linux:** The capture control uses a still image. Drag to choose an area or click for the whole screen.
@@ -389,17 +444,7 @@ With both on and the capture key, a screenshot is one key, one drag or window cl
 - **You cannot capture a scrolling page or record a video.** Annotshot must be open (it may be minimized) for the capture key to work. On Linux there is no capture key yet: start each capture from Annotshot's window.
 - **Linux:** no double-click on saved `.annotshot` files yet. Use **Open…**, or start Annotshot with the file's name after it.
 - **One style per text box.** You cannot make one word bold and the next one plain inside the same box; use two boxes.
-- If another app uses your capture key, click the key button beside **Capture** and choose **Change key**.
-
-## How Annotshot was built
-
-Annotshot’s maker directed the work and tested the app on screen. AI models wrote the code. One model prepared a brief, another built from it, and a model from a different vendor reviewed the result. The maker decided when to release it.
-
-The first commit was on November 3, 2026. That day the Windows app could already capture a screenshot, add an arrow and save the picture. The project notes record submission to the Microsoft Store on November 15, an approval email dated November 17 and a check of the public listing on November 19.
-
-The study ends on November 19, 2026. By the end of that day, the project had 511 commits across 13 dates. Each date counts once, however much work happened that day. The app had about 9,600 lines of Python code, with another 14,500 or so in its tests.
-
-One AI model estimated that an experienced desktop programmer working alone would need 85 to 130 full-time working days to build and ship the app as it stood then. No programmer built a comparison copy or checked that estimate.
+- If another app uses your capture key, click the key button beside **Capture** and choose **Change key**. On Windows, check for another copy of Annotshot in the tray. Save any work before quitting that copy. If Windows reports a different error, keep the error number for support.
 
 ## Licence
 

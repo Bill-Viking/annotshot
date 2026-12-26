@@ -97,6 +97,51 @@ RELAUNCH_WAIT = ('started=$(/bin/date +%s) || exit 1; '
                  'shift 2; exec "$@"')
 
 
+def supports_window_reader() -> bool:
+    import platform
+    return IS_MAC and int(platform.mac_ver()[0].split(".")[0] or 0) >= 14
+
+
+def _window_library():
+    """Load only our bundle's reader, or its explicit source-build counterpart."""
+    from pathlib import Path
+    if not supports_window_reader():
+        return None
+    folder = (Path(sys._MEIPASS) if getattr(sys, "frozen", False)
+              else Path(__file__).resolve().parents[1] / "build")
+    try:
+        lib = _lib(str(folder / "libAnnotshotWindow.dylib"))
+        lib.window_pixels.argtypes = [ctypes.c_uint32, ctypes.POINTER(ctypes.c_int),
+                                     ctypes.POINTER(ctypes.c_int)]
+        lib.window_pixels.restype = ctypes.c_void_p
+        lib.window_free.argtypes = [ctypes.c_void_p]
+        lib.window_free.restype = None
+        return lib
+    except (AttributeError, OSError):
+        return None
+
+
+def isolated_window(number: int) -> QImage | None:
+    """In-memory only. Call off the GUI thread so the compositor can respond."""
+    from PySide6.QtGui import QImage
+    if type(number) is not int or not 0 < number <= 0xffffffff:
+        return None
+    lib = _window_library()
+    if lib is None:
+        return None
+    w, h = ctypes.c_int(), ctypes.c_int()
+    address = lib.window_pixels(number, ctypes.byref(w), ctypes.byref(h))
+    if not address:
+        return None
+    try:
+        if w.value <= 0 or h.value <= 0 or w.value * h.value > 40_000_000:
+            return None
+        pixels = (ctypes.c_ubyte * (4 * w.value * h.value)).from_address(address)
+        return QImage(pixels, w.value, h.value, 4*w.value, QImage.Format_RGB32).copy()
+    finally:
+        lib.window_free(address)
+
+
 def window_picture(number: int) -> QImage | None:
     """The window's own pixels, without raising it; no temporary data survives."""
     if not IS_MAC or type(number) is not int:
@@ -159,6 +204,21 @@ def _sel(name: str) -> int:
     return objc.sel_registerName(name.encode("ascii"))
 
 
+def pasteboard_change_count() -> int | None:
+    """NSPasteboard.generalPasteboard.changeCount, on the Cocoa GUI thread."""
+    vp = ctypes.c_void_p
+    get_class = _lib(LIBOBJC).objc_getClass
+    get_class.argtypes = [ctypes.c_char_p]
+    get_class.restype = vp
+    cls = get_class(b"NSPasteboard")
+    if not cls:
+        return None
+    board = _msg(vp, vp, vp)(cls, _sel("generalPasteboard"))
+    if not board:
+        return None
+    return _msg(ctypes.c_long, vp, vp)(board, _sel("changeCount"))
+
+
 def float_above_menu_bar(widget) -> bool:
     """Put the widget's NSWindow at the screen-saver level (above the menu
     bar and the Dock) and let it sit on every Space, never in native full
@@ -207,7 +267,7 @@ class _CGRect(ctypes.Structure):
     _fields_ = [("origin", _CGPoint), ("size", _CGSize)]
 
 
-def _window_info() -> list[dict]:
+def _window_info(include_covers=False) -> list[dict]:
     """Copy and release the native list; convert only typed, borrowed values."""
     from PySide6.QtCore import QRectF
     cg, cf = _cg(), _lib(CORE_FOUNDATION)
@@ -236,7 +296,7 @@ def _window_info() -> list[dict]:
                        [vp, ctypes.c_char_p, index, ctypes.c_uint32])
     keys = {key: vp.in_dll(cg, key).value for key in (
         "kCGWindowLayer", "kCGWindowOwnerPID", "kCGWindowNumber",
-        "kCGWindowBounds", "kCGWindowOwnerName", "kCGWindowName")}
+        "kCGWindowBounds", "kCGWindowOwnerName", "kCGWindowName", "kCGWindowAlpha")}
 
     def typed(value, kind):
         if not value or type_id(value) != types[kind]:
@@ -259,7 +319,7 @@ def _window_info() -> list[dict]:
         return buf.value.decode("utf-8")
 
     # kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements
-    array = copy((1 << 0) | (1 << 4), 0)
+    array = copy(1 if include_covers else (1 << 0) | (1 << 4), 0)
     if not array:
         return []
     try:
@@ -270,10 +330,18 @@ def _window_info() -> list[dict]:
             value = lambda key: get(row, keys[key])
             layer = integer(value("kCGWindowLayer"))
             pid = integer(value("kCGWindowOwnerPID"))
-            # Filter before reading optional properties of non-app windows.
             import os
-            if layer != 0 or pid == os.getpid():
+            selectable = layer == 0 and pid != os.getpid()
+            if not selectable and not include_covers:
                 continue
+            if include_covers:
+                # Invisible surfaces do not cover pixels. Missing or unreadable
+                # opacity is treated conservatively as potentially visible.
+                opacity = value("kCGWindowAlpha")
+                alpha = ctypes.c_double()
+                if (opacity and type_id(opacity) == types["Number"]
+                        and number(opacity, 13, ctypes.byref(alpha)) and alpha.value == 0):
+                    continue
             rect = _CGRect()
             if not bounds(typed(value("kCGWindowBounds"), "Dictionary"), ctypes.byref(rect)):
                 raise ValueError("Bad window bounds")
@@ -282,14 +350,14 @@ def _window_info() -> list[dict]:
                 "kCGWindowNumber": integer(value("kCGWindowNumber")),
                 "kCGWindowBounds": QRectF(rect.origin.x, rect.origin.y,
                                            rect.size.width, rect.size.height),
-                "kCGWindowOwnerName": text(value("kCGWindowOwnerName")),
-                "kCGWindowName": text(value("kCGWindowName"), optional=True)})
+                "kCGWindowOwnerName": text(value("kCGWindowOwnerName")) if selectable else "",
+                "kCGWindowName": text(value("kCGWindowName"), optional=True) if selectable else ""})
         return rows
     finally:
         release(array)
 
 
-def _parse_windows(rows):
+def _parse_windows(rows, include_covers=False):
     import math
     import os
     from typing import NamedTuple
@@ -297,8 +365,14 @@ def _parse_windows(rows):
 
     class Window(NamedTuple):
         hwnd: int
-        title: str
+        owner: str
+        name: str
         rect: QRectF
+        pid: int
+
+        @property
+        def title(self):
+            return self.owner + (f" — {self.name}" if self.name else "")
 
     # ASSUMES: CoreGraphics gives a well-formed dictionary list. Reject a
     # malformed list as a whole; enumeration failure never blocks capture.
@@ -311,30 +385,32 @@ def _parse_windows(rows):
         layer, pid = row["kCGWindowLayer"], row["kCGWindowOwnerPID"]
         if not isinstance(layer, int) or not isinstance(pid, int):
             raise ValueError("Bad window owner or layer")
-        if layer != 0 or pid == os.getpid():
+        selectable = layer == 0 and pid != os.getpid()
+        if not selectable and not include_covers:
             continue
         number = row["kCGWindowNumber"]
         rect = row["kCGWindowBounds"]
-        owner, name = row["kCGWindowOwnerName"], row.get("kCGWindowName", "")
+        owner = row["kCGWindowOwnerName"] if selectable else ""
+        name = row.get("kCGWindowName", "") if selectable else ""
         if (not isinstance(number, int) or not isinstance(rect, QRectF)
                 or not isinstance(owner, str) or not isinstance(name, str)
                 or not all(math.isfinite(v) for v in (rect.x(), rect.y(), rect.width(), rect.height()))):
             raise ValueError("Bad window dictionary")
         if rect.isEmpty():
             continue
-        title = owner + (f" — {name}" if name else "")
-        windows.append(Window(number, title, QRectF(rect)))
+        windows.append(Window(number, owner, name, QRectF(rect), pid))
     return windows
 
 
-def list_windows() -> list:
-    """On-screen, layer-zero windows, front to back; never our own process.
+def list_windows(*, include_covers=False) -> list:
+    """On-screen windows, front to back. Only normal external windows have titles.
 
+    With include_covers, other surfaces participate only as potential obstructions.
     Any framework, permission or parsing failure returns an empty list.
     """
     if not IS_MAC:
         return []
     try:
-        return _parse_windows(_window_info())
+        return _parse_windows(_window_info(include_covers), include_covers)
     except Exception:                    # noqa: BLE001 - never block a capture
         return []

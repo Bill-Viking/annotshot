@@ -124,15 +124,15 @@ class ZOrder(QUndoCommand):
             item.setZValue(z)
 
 
-class Crop(QUndoCommand):
-    """Keeps the old image; items move by -rect.topLeft and back."""
+class Reframe(QUndoCommand):
+    """Change the image and shift all editable marks in one undo step."""
 
-    def __init__(self, doc, rect: QRect):
-        super().__init__("Crop")
+    def __init__(self, doc, rect: QRect, base, text: str):
+        super().__init__(text)
         self.doc = doc
         self.rect = QRect(rect)
         self.old_base = doc.base
-        self.new_base = doc.base.copy(self.rect)
+        self.new_base = base
 
     def _shift(self, base, dx: int, dy: int):
         self.doc.end_text_edit(push=False)
@@ -145,3 +145,8 @@ class Crop(QUndoCommand):
 
     def undo(self):
         self._shift(self.old_base, self.rect.x(), self.rect.y())
+
+
+class Crop(Reframe):
+    def __init__(self, doc, rect: QRect):
+        super().__init__(doc, rect, doc.base.copy(rect), "Crop")

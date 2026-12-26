@@ -341,7 +341,7 @@ def test_the_time_under_each_thumbnail():
     assert time_label(QDateTime(QDate(2025, 12, 1), QTime(9, 5)), now) == "1 Dec 2025"
 
 
-def test_the_thumbnail_is_letterboxed_16_by_9(tmp_path):
+def test_the_thumbnail_is_letterboxed_16_by_9(qapp, tmp_path):
     from annotshot.recent import THUMB, THUMB_GROUND, thumbnail
     tall = tmp_path / "tall.png"
     picture(100, 400, "#FF0000").save(str(tall))
@@ -677,31 +677,37 @@ def test_a_frozen_check_without_the_ofl_text_fails(tmp_path):
     assert _check_licences(tmp_path) == 3
 
 
-def test_s49_approved_build_study_in_manual_and_about(qapp):
+def test_about_and_help_focus_on_using_annotshot(qapp):
     from PySide6.QtWidgets import QLabel
-    from PySide6.QtCore import Qt
-    from annotshot.help import ABOUT_LINE, PUBLISHER, about_widget
+    from annotshot.help import ABOUT_LINE, LICENCE_LINE, PUBLISHER, about_widget
 
-    manual = _manual()
-    approved = '## How Annotshot was built\n\nAnnotshot’s maker directed the work and tested the app on screen. AI models wrote the code. One model prepared a brief, another built from it, and a model from a different vendor reviewed the result. The maker decided when to release it.\n\nThe first commit was on November 3, 2026. That day the Windows app could already capture a screenshot, add an arrow and save the picture. The project notes record submission to the Microsoft Store on November 15, an approval email dated November 17 and a check of the public listing on November 19.\n\nThe study ends on November 19, 2026. By the end of that day, the project had 511 commits across 13 dates. Each date counts once, however much work happened that day. The app had about 9,600 lines of Python code, with another 14,500 or so in its tests.\n\nOne AI model estimated that an experienced desktop programmer working alone would need 85 to 130 full-time working days to build and ship the app as it stood then. No programmer built a comparison copy or checked that estimate.'
-    heading = "## How Annotshot was built"
-    assert manual.count(heading) == 1
-    limits = manual.index("## Known limits in this first version")
-    start = manual.index(heading)
-    licence = manual.index("## Licence")
-    assert limits < start < licence
-    assert manual[start:licence].strip() == approved
-    assert manual[limits:licence].count("\n## ") == 1
-    expected_lines = ['AI models wrote Annotshot. Its maker directed and tested it.', 'Through November 19, 2026, the project had 511 commits across 13 dates.', 'Read “How Annotshot was built” in Help.']
     widget = about_widget()
     try:
-        labels = widget.findChildren(QLabel)
-        texts = [label.text() for label in labels]
-        first = texts.index(expected_lines[0])
-        assert texts[first:first + 3] == expected_lines
-        assert texts.index(ABOUT_LINE) < first < first + 2 < texts.index(PUBLISHER)
-        for i, text in enumerate(expected_lines, 1):
-            label = widget.findChild(QLabel, f"aboutStudy{i}")
-            assert label.text() == text and label.textFormat() == Qt.PlainText
+        texts = [label.text() for label in widget.findChildren(QLabel)]
+        assert texts[texts.index(ABOUT_LINE) + 1] == PUBLISHER
+        assert LICENCE_LINE in texts
+        for content in ("\n".join(texts), _manual()):
+            for phrase in ("How Annotshot was built", "AI models wrote",
+                           "511 commits", "full-time working days"):
+                assert phrase not in content
     finally:
         widget.deleteLater()
+
+
+def test_about_keeps_room_for_the_icon_and_wrapped_description(qapp):
+    from PySide6.QtWidgets import QLabel
+    from annotshot.help import ABOUT_LINE, AboutDialog
+
+    dialog = AboutDialog(on_help=lambda: None)
+    try:
+        dialog.show()
+        dialog.resize(280, 260)
+        qapp.processEvents()
+        icon = dialog.findChild(QLabel, "aboutIcon")
+        description = next(label for label in dialog.findChildren(QLabel)
+                           if label.text() == ABOUT_LINE)
+        assert icon.geometry().bottom() < description.y()
+        assert description.height() >= description.heightForWidth(description.width())
+    finally:
+        dialog.close()
+        dialog.deleteLater()

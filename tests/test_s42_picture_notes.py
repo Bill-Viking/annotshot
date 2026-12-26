@@ -5,7 +5,6 @@ selects offscreen; no browser or real-display proof is claimed.
 """
 import math
 import os
-import sys
 
 import pytest
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
@@ -175,6 +174,10 @@ def test_note2_whole_controls(window, width, tool, selected):
         if control.isVisibleTo(w):
             r = QRect(control.mapTo(viewport, QPoint()), control.size())
             assert viewport.rect().contains(r), (width, w.width(), tool, selected, control.toolTip(), r, viewport.rect())
+    if w.b_expand.property("clipped"):
+        assert w.b_expand.isVisibleTo(w)
+        assert viewport.rect().contains(QRect(w.b_expand.mapTo(viewport, QPoint()),
+                                              w.b_expand.size()))
     assert w.prop_scroll.horizontalScrollBar().maximum() == 0
     assert w.prop_scroll.height() >= 4 + 36 * w.prop_strip.layout().count()
     if w.width() >= 960 or (w.width() >= 560 and tool not in (
@@ -187,6 +190,7 @@ def test_note2_whole_controls(window, width, tool, selected):
     w.prop_scroll.setMaximumWidth(16777215)
     w.resize(1280, 720)
     settle(w)
+    assert w.sel_heading.isVisibleTo(w)
     assert w.prop_strip.layout().count() == 2
 
 
@@ -353,45 +357,33 @@ def test_note3_new_none_replaced_by_blue_once(window, monkeypatch):
     assert settings(w) == saved
 
 
-class KnownEditingCursor(AssertionError):
-    """The observed Linux offscreen editing cursor mismatch for 0.4.5."""
-
-
-@pytest.mark.parametrize('tool', [
-    pytest.param(tool, marks=pytest.mark.xfail(
-        sys.platform.startswith("linux"), strict=False, raises=KnownEditingCursor,
-        reason="46281000433: offscreen text editing reports IBeam"))
-    if tool in (Tool.TEXT, Tool.CALLOUT) else tool
-    for tool in ITEM_FOR_TOOL
-])
+@pytest.mark.parametrize('tool', list(ITEM_FOR_TOOL))
 @pytest.mark.parametrize('click', [False, True])
 def test_note4_completion_and_miss(window, tool, click):
     w = window
     pick(w, tool)
     saved = settings(w)
     gesture(w, b=None if click else (220, 130))
-    success = not click or tool in (Tool.TEXT, Tool.CALLOUT)
+    success = not click or tool in (Tool.TEXT, Tool.CALLOUT, Tool.MAGNIFY)
     assert len(w.doc.annotation_items()) == int(success)
-    assert w.view.tool is tool
-    assert w.tool_actions[tool].isChecked()
-    cursor_shape = w.view.viewport().cursor().shape()
+    expected = Tool.SELECT if success else tool
+    assert w.view.tool is expected
+    assert w.tool_actions[expected].isChecked()
     assert w.doc.undo_stack.count() == int(success)
     assert settings(w) == saved
+    if tool not in (Tool.TEXT, Tool.CALLOUT):
+        assert w.view.viewport().cursor().shape() == (Qt.ArrowCursor if success else Qt.CrossCursor)
     if success:
         item = w.doc.annotation_items()[0]
-        assert w.doc.selected() == ([] if tool is Tool.PEN else [item])
+        assert w.doc.selected() == [item]
         if tool in (Tool.TEXT, Tool.CALLOUT):
             assert w.doc.is_editing()
+            assert item.editor.cursor().shape() == Qt.IBeamCursor
             QTest.keyClicks(w.view.viewport(), 'first character')
             assert item.editor.toPlainText() == 'first character'
             w.escape()
             assert not w.doc.is_editing()
             assert item.props['text'] == 'first character'
-    expected_cursor = Qt.IBeamCursor if tool is Tool.TEXT else Qt.CrossCursor
-    if (tool in (Tool.TEXT, Tool.CALLOUT)
-            and cursor_shape == Qt.IBeamCursor and expected_cursor == Qt.CrossCursor):
-        raise KnownEditingCursor("offscreen text editing reports IBeam instead of Cross")
-    assert cursor_shape == expected_cursor
 
 
 def test_note4_three_rectangles_then_move(window):
@@ -400,8 +392,7 @@ def test_note4_three_rectangles_then_move(window):
     for i in range(3):
         placed(w, Tool.RECT)
         assert len(w.doc.annotation_items()) == i + 1
-        assert w.view.tool is Tool.RECT and w.tool_actions[Tool.RECT].isChecked()
-    w.tool_actions[Tool.SELECT].trigger()
+        assert w.view.tool is Tool.SELECT and w.tool_actions[Tool.SELECT].isChecked()
     item = w.doc.selected()[0]
     before, count = item.geom(), w.doc.undo_stack.count()
     gesture(w, (100, 85), (125, 100))
