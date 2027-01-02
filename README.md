@@ -17,12 +17,12 @@ Annotshot works offline without an account. Both assistant settings start off. L
 ## Download the app
 
 <p>
-<a href="https://github.com/Bill-Viking/annotshot/releases/download/v0.4.7/Annotshot-0.4.7-setup.exe"><img src="https://img.shields.io/badge/Download%20for-Windows-2563EB?style=for-the-badge" alt="Download for Windows"></a>
-<a href="https://github.com/Bill-Viking/annotshot/releases/download/v0.4.7/Annotshot-0.4.7-macos.zip"><img src="https://img.shields.io/badge/Download%20for-macOS-2563EB?style=for-the-badge" alt="Download for macOS"></a>
-<a href="https://github.com/Bill-Viking/annotshot/releases/download/v0.4.7/Annotshot-0.4.7-linux.zip"><img src="https://img.shields.io/badge/Download%20for-Linux-2563EB?style=for-the-badge" alt="Download for Linux"></a>
+<a href="https://github.com/Bill-Viking/annotshot/releases/download/v0.4.8/Annotshot-0.4.8-setup.exe"><img src="https://img.shields.io/badge/Download%20for-Windows-2563EB?style=for-the-badge" alt="Download for Windows"></a>
+<a href="https://github.com/Bill-Viking/annotshot/releases/download/v0.4.8/Annotshot-0.4.8-macos.zip"><img src="https://img.shields.io/badge/Download%20for-macOS-2563EB?style=for-the-badge" alt="Download for macOS"></a>
+<a href="https://github.com/Bill-Viking/annotshot/releases/download/v0.4.8/Annotshot-0.4.8-linux.zip"><img src="https://img.shields.io/badge/Download%20for-Linux-2563EB?style=for-the-badge" alt="Download for Linux"></a>
 </p>
 
-Version 0.4.7 · [Windows installer](#windows-10-and-11) · [Mac with Apple silicon](#macos) · [Linux with X11](#linux) · [Updating](#updating-to-a-new-version)
+Version 0.4.8 · [Windows installer](#windows-10-and-11) · [Mac with Apple silicon](#macos) · [Linux with X11](#linux) · [Updating](#updating-to-a-new-version)
 
 The buttons download the app. **Code → Download ZIP** downloads the source code.
 
@@ -36,8 +36,8 @@ For your own computer, choose the installer or the zip; for central deployment, 
 
 #### The installer — five steps
 
-1. **Download:** click **Download for Windows** above. `Annotshot-0.4.7-setup.exe` appears in your Downloads folder.
-2. **Run it:** open Downloads and double-click `Annotshot-0.4.7-setup.exe`. Windows may show a blue box, **Windows protected your PC**, because Annotshot’s publisher is new, even though the files are digitally signed to confirm who published them: if it appears, click **More info**, then **Run anyway**.
+1. **Download:** click **Download for Windows** above. `Annotshot-0.4.8-setup.exe` appears in your Downloads folder.
+2. **Run it:** open Downloads and double-click `Annotshot-0.4.8-setup.exe`. Windows may show a blue box, **Windows protected your PC**, because Annotshot’s publisher is new, even though the files are digitally signed to confirm who published them: if it appears, click **More info**, then **Run anyway**.
 
    <!-- picture: docs/windows-protected.png is captured on a Windows computer; when it exists, insert this line here: ![Windows protected your PC — click More info, then Run anyway](docs/windows-protected.png) -->
 3. **Next:** if it asks whether to install for you only or for all users, click **Install for me only** (no administrator is needed). Accept the licence and click **Next**.
@@ -46,8 +46,8 @@ For your own computer, choose the installer or the zip; for central deployment, 
 
 #### The zip — three steps
 
-1. **Download:** [`Annotshot-0.4.7-windows.zip`](https://github.com/Bill-Viking/annotshot/releases/download/v0.4.7/Annotshot-0.4.7-windows.zip) appears in your Downloads folder.
-2. **Unzip:** open Downloads, right-click `Annotshot-0.4.7-windows.zip`, choose **Extract All…**, then click **Extract**. A folder named `Annotshot-0.4.7-windows` opens, and inside it is a folder named `Annotshot`. That `Annotshot` folder is the app — keep it whole, and move it anywhere you like (for example into `C:\Program Files` or onto `D:\`).
+1. **Download:** [`Annotshot-0.4.8-windows.zip`](https://github.com/Bill-Viking/annotshot/releases/download/v0.4.8/Annotshot-0.4.8-windows.zip) appears in your Downloads folder.
+2. **Unzip:** open Downloads, right-click `Annotshot-0.4.8-windows.zip`, choose **Extract All…**, then click **Extract**. A folder named `Annotshot-0.4.8-windows` opens, and inside it is a folder named `Annotshot`. That `Annotshot` folder is the app — keep it whole, and move it anywhere you like (for example into `C:\Program Files` or onto `D:\`).
 3. **Start it:** open the `Annotshot` folder and double-click **Annotshot.exe** (the blue A). Windows may show a blue box, **Windows protected your PC**, because Annotshot’s publisher is new, even though the files are digitally signed to confirm who published them: if it appears, click **More info**, then **Run anyway**.
 
    <!-- picture: docs/windows-protected.png is captured on a Windows computer; when it exists, insert this line here: ![Windows protected your PC — click More info, then Run anyway](docs/windows-protected.png) -->
@@ -56,27 +56,27 @@ To start it from the Start menu next time: right-click **Annotshot.exe** → **P
 
 #### For IT departments: the MSI
 
-`Annotshot-0.4.7.msi` is a Windows Installer package for IT departments that install software centrally. It installs into **Program Files** for all users of the computer and registers the `.annotshot` file type for the whole machine. It is digitally signed, like the other Windows downloads.
+`Annotshot-0.4.8.msi` is a Windows Installer package for IT departments that install software centrally. It installs into **Program Files** for all users of the computer and registers the `.annotshot` file type for the whole machine. It is digitally signed, like the other Windows downloads.
 
-If you are installing for yourself, use `Annotshot-0.4.7-setup.exe` above.
+If you are installing for yourself, use `Annotshot-0.4.8-setup.exe` above.
 
 Download the MSI from the repository’s **Releases** page. The commands below install or remove Annotshot without showing an installer window. Silent installation was tested under the Windows SYSTEM account. Run each command from the folder containing the MSI.
 
 **Install:**
 
 ```
-msiexec /i Annotshot-0.4.7.msi /qn
+msiexec /i Annotshot-0.4.8.msi /qn
 ```
 
 **Remove:**
 
 ```
-msiexec /x Annotshot-0.4.7.msi /qn
+msiexec /x Annotshot-0.4.8.msi /qn
 ```
 
 ### macOS
 
-1. On a Mac with Apple silicon (M1 or newer), open `Annotshot-0.4.7-macos.zip` in Downloads. Drag **Annotshot.app** into **Applications**.
+1. On a Mac with Apple silicon (M1 or newer), open `Annotshot-0.4.8-macos.zip` in Downloads. Drag **Annotshot.app** into **Applications**.
 2. Open it from **Applications**. The app has an ad hoc signature and has not been notarized by Apple. If macOS cannot verify the developer, check that you trust the download before following [Apple’s Open Anyway instructions](https://support.apple.com/en-us/102445). Stop if macOS reports damage or malware.
 3. Click **Capture**. If prompted, allow Annotshot in **System Settings → Privacy & Security → Screen & System Audio Recording**. Quit and reopen Annotshot if asked.
 
@@ -84,7 +84,7 @@ msiexec /x Annotshot-0.4.7.msi /qn
 
 ### Linux
 
-1. Extract `Annotshot-0.4.7-linux.zip` into a fresh folder. Keep the files inside **Annotshot** together.
+1. Extract `Annotshot-0.4.8-linux.zip` into a fresh folder. Keep the files inside **Annotshot** together.
 2. Open a terminal inside **Annotshot** and run `./Annotshot`. If you see “Permission denied”, run `chmod +x ./Annotshot` once and try again.
 3. Use **X11 (Xorg)** for screen capture. On Wayland the result can be blank. You can still open an editable project or ask your assistant to mark a saved PNG. [Linux help and limitations](docs/MAC-AND-LINUX.md#linux).
 

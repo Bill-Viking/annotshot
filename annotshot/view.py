@@ -6,6 +6,9 @@ the right-click menu (its actions come from the window, through
 
 Zoom 1.0 ("100 %") means one image pixel per physical screen pixel, so a
 capture shows sharp and unscaled on a scaled display. Zoom is view-only.
+
+The picture follows the window: it is fitted when it opens and again whenever
+the view changes size, until the person picks a zoom. Fit turns it back on.
 """
 from __future__ import annotations
 
@@ -15,7 +18,8 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QGuiApplication, QImage,
                            QKeySequence, QPainter, QMouseEvent, QPainterPath,
                            QPen, QTransform)
-from PySide6.QtWidgets import QApplication, QGraphicsRectItem, QGraphicsView, QMenu
+from PySide6.QtWidgets import (QApplication, QGraphicsItem, QGraphicsRectItem,
+                               QGraphicsSceneMouseEvent, QGraphicsView, QMenu)
 
 from . import theme
 from .items import MIN_SIZE, BaseItem, ITEM_TYPES, MagnifyItem
@@ -24,6 +28,8 @@ from .tools import (ITEM_FOR_TOOL, MIN_DRAG, TYPING_TOOLS, Tool, click_geom, dra
                     make_item)
 
 ZOOM_MIN, ZOOM_MAX, ZOOM_STEP = 0.05, 16.0, 1.25
+FOLLOW_MAX = 2.0        # a larger window never enlarges a picture past this
+SHOW_THROUGH = 0.5      # a selected line under another mark, on screen only
 EMPTY_HINT = ("No picture yet",
               "Click Capture to take a screenshot, or Open… a saved file")
 HINT_INK = QColor("#7D8994")         # Light's; the theme's "hint" token
@@ -71,7 +77,11 @@ class EditorView(QGraphicsView):
         self._gesture_timer = QTimer(self)
         self._gesture_timer.setInterval(100)
         self._gesture_timer.timeout.connect(self.check_gesture)
+        self._over = None            # (front mark, press) over a selected line
         self._fit_pending = True
+        self.following = True        # the zoom keeps up with the view's size
+        self._fit_from = 1.0         # the room there was at the last fit
+        self._refit_due = False
         self.settings = settings
         self.remember_props = self._remember_enabled()
         self.tool_defaults: dict[str, dict] = {}
@@ -220,6 +230,7 @@ class EditorView(QGraphicsView):
         if hasattr(self, "doc"):
             self.cancel_gesture()
             self.doc.changed.disconnect(self._refresh_details)
+            self.doc.sceneRectChanged.disconnect(self._picture_resized)
             self.doc.editingChanged.disconnect(self._typing_changed)
             self.doc.end_text_edit()
         self._press = self._preview = self._before = self._handle_drag = None
@@ -228,6 +239,7 @@ class EditorView(QGraphicsView):
         doc.show_handles = self._handles_live()
         doc.editingChanged.connect(self._typing_changed)
         doc.changed.connect(self._refresh_details)
+        doc.sceneRectChanged.connect(self._picture_resized)
         self.setScene(doc)
         if not getattr(self, "_cursor_event_primed", False):
             # ASSUMES: a window can appear under a resting pointer before
@@ -240,8 +252,9 @@ class EditorView(QGraphicsView):
                 Qt.NoButton, Qt.NoModifier))
             self._cursor_event_primed = True
         self._typing_changed(doc.editing_item)
-        self._fit_pending = True
-        self.set_zoom(1.0)
+        self._fit_pending = self.following = True
+        self._refit_due = False
+        self._apply_zoom(1.0)
         if self.isVisible():
             self.zoom_to_fit_or_100()
 
@@ -249,46 +262,109 @@ class EditorView(QGraphicsView):
         return max(1.0, self.devicePixelRatioF())
 
     def set_zoom(self, zoom: float) -> None:
+        """A zoom the person chose: it holds, whatever the window does,
+        until Fit or another picture."""
+        self.following = False
+        self._apply_zoom(zoom)
+
+    def _apply_zoom(self, zoom: float) -> None:
         self.zoom = min(ZOOM_MAX, max(ZOOM_MIN, zoom))
         scale = self.zoom / self._dpr()
         self.setTransform(QTransform.fromScale(scale, scale))
-        self.setRenderHint(QPainter.SmoothPixmapTransform, self.zoom < 1.0)
+        # Whole enlargements show true pixels. In between, unsmoothed pixels
+        # come out in uneven sizes and small print turns ragged.
+        self.setRenderHint(QPainter.SmoothPixmapTransform,
+                           self.zoom < 2.0 and self.zoom != 1.0)
         self.doc.set_view_scale(scale)
         self.zoomChanged.emit(self.zoom)
 
+    def _room(self) -> float | None:
+        """The zoom at which the picture just fills the view. Measured
+        without scroll bars: they are gone once it fits."""
+        size, area = self.doc.base.size(), self.maximumViewportSize()
+        if size.isEmpty() or area.isEmpty():
+            return None
+        return min(area.width() * self._dpr() / size.width(),
+                   area.height() * self._dpr() / size.height()) * 0.98
+
     def zoom_to_fit_or_100(self) -> None:
-        """100 % when the image fits, else zoom out until it does."""
-        self._fit_pending = False
-        size, vp = self.doc.base.size(), self.viewport().size()
-        if size.isEmpty() or vp.isEmpty():
+        """100 % when the image fits, else zoom out until it does. From here
+        on the picture follows the view's size."""
+        self._fit_pending = self._refit_due = False
+        self.following = True
+        room = self._room()
+        if room is None:
             return
-        fit = min(vp.width() * self._dpr() / size.width(),
-                  vp.height() * self._dpr() / size.height()) * 0.98
-        self.set_zoom(min(1.0, fit))
+        self._fit_from = max(1.0, room)
+        self._apply_zoom(min(1.0, room))
         self.centerOn(self.doc.sceneRect().center())
+
+    def _follow(self) -> None:
+        """Keep the whole picture in the resized view.
+
+        A picture with room to spare starts at 100 %, sharp, and grows from
+        there in step with the view, so the first pixel of a resize never
+        makes it jump. Never under a drag: the marks would move beneath the
+        pointer. The refit then waits for the button."""
+        if not self.following:
+            return
+        if self.gesture_pending():
+            self._refit_due = True
+            return
+        self._refit_due = False
+        room = self._room()
+        if room is None:
+            return
+        self._apply_zoom(max(min(1.0, room),
+                             min(FOLLOW_MAX, room / self._fit_from)))
+        self.centerOn(self.doc.sceneRect().center())
+
+    def _picture_resized(self, *_) -> None:
+        """A crop, a larger canvas, or the Undo of one: fit the new size."""
+        if not self.following:
+            return
+        if self.isVisible() and not self.gesture_pending():
+            self.zoom_to_fit_or_100()
+        else:
+            self._fit_pending = self._refit_due = True
+
+    def _refit_if_due(self) -> None:
+        if self._refit_due and not self.gesture_pending() and self.isVisible():
+            if self._fit_pending:
+                self.zoom_to_fit_or_100()
+            else:
+                self._follow()
 
     def fit_after_resize(self) -> None:
         """Fit (or 100 %) once the window has taken its new size."""
         self._fit_pending = True
-        QTimer.singleShot(0, self._fit_if_pending)
+        QTimer.singleShot(0, self._fit_settled)
 
-    def _fit_if_pending(self) -> None:
-        if self._fit_pending and self.isVisible():
+    def _fit_settled(self) -> None:
+        # One resize can arrive as several. Fit again at the last of them, or
+        # the later ones would read as the person making the window larger.
+        if self.isVisible() and (self._fit_pending or self.following):
             self.zoom_to_fit_or_100()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if self._fit_pending and self.isVisible():
+        if not self.isVisible():
+            return
+        if self._fit_pending:
             self.zoom_to_fit_or_100()
+        else:
+            self._follow()
 
     def showEvent(self, event):
         super().showEvent(event)
         if self._fit_pending:
             self.zoom_to_fit_or_100()
+            QTimer.singleShot(0, self._fit_settled)
 
     def drawForeground(self, painter: QPainter, rect: QRectF) -> None:
         super().drawForeground(painter, rect)
         self._fade_beyond_picture(painter, rect)
+        self._show_covered_lines(painter)
         self._paint_text_outline(painter)
         if self.doc.is_placeholder:
             self._draw_empty_hint(painter)
@@ -314,6 +390,35 @@ class EditorView(QGraphicsView):
             item.paint_selection(painter)
             painter.restore()
         painter.restore()
+
+    def _show_covered_lines(self, painter: QPainter) -> None:
+        """A selected arrow or pen stroke stays in sight under a filled mark:
+        faint where it is covered, its handles on top. On screen only. The
+        order of the marks, saves and copies stay as they are."""
+        lines = [i for i in self.doc.selected() if i.line_shape() is not None]
+        if not lines:
+            return
+        stack = self.doc.annotation_items()
+        for item in lines:
+            bounds = item.sceneBoundingRect()
+            covers = QPainterPath()
+            covers.setFillRule(Qt.WindingFill)
+            for other in stack[stack.index(item) + 1:]:
+                if (not other.isSelected() and other.hides_below()
+                        and bounds.intersects(other.sceneBoundingRect())):
+                    covers.addPath(other.mapToScene(other.body_shape()))
+            if covers.isEmpty():
+                continue
+            painter.save()
+            painter.setClipPath(covers, Qt.IntersectClip)
+            painter.setTransform(item.sceneTransform(), True)
+            painter.setOpacity(item.opacity() * SHOW_THROUGH)
+            item.paint(painter, None)
+            painter.restore()
+            painter.save()
+            painter.setTransform(item.sceneTransform(), True)
+            item.paint_selection(painter)
+            painter.restore()
 
     def _draw_empty_hint(self, painter: QPainter) -> None:
         """The start-up blank: two centred lines in the viewport, at the same
@@ -390,7 +495,11 @@ class EditorView(QGraphicsView):
                 and event.text() and event.text().isprintable()):
             event.accept()
             return True
-        return super().event(event)
+        result = super().event(event)
+        if (event.type() == QEvent.DevicePixelRatioChange and hasattr(self, "doc")
+                and self.following and self.isVisible()):
+            self.fit_after_resize()       # another screen, other pixels
+        return result
 
     def set_tool(self, tool: Tool) -> None:
         """Set the mode, including automatic completion and document refresh."""
@@ -461,7 +570,7 @@ class EditorView(QGraphicsView):
         """
         self._gesture_timer.stop()
         before, self._before = self._before, None
-        self._handle_drag = None
+        self._handle_drag = self._over = None
         self._cancel_preview()
         if before is not None:
             for item, geom in before.items():
@@ -470,7 +579,13 @@ class EditorView(QGraphicsView):
                     item.set_geom(geom)
         grabber = self.doc.mouseGrabberItem()
         if grabber is not None and before is not None:
+            if isinstance(grabber, BaseItem):
+                # Qt forgets where a drag began only at its release. Without
+                # one, the next object dragged jumps to the picture's corner.
+                QGraphicsItem.mouseReleaseEvent(grabber, QGraphicsSceneMouseEvent(
+                    QEvent.GraphicsSceneMouseRelease))
             grabber.ungrabMouse()
+        self._refit_if_due()
 
     def check_gesture(self) -> bool:
         """A held press can finish outside the viewport; a lost release cancels."""
@@ -690,9 +805,11 @@ class EditorView(QGraphicsView):
             # Qt can retain the last hover cursor when a gesture changes
             # tools or Undo changes the hovered geometry. Resolve handles
             # against Qt's press target in Select; a selected rear handle
-            # must not promise resizing through a front object's body.
+            # must not promise resizing through a front object's body. A
+            # selected line is the exception, in the press as well.
             if self.tool is Tool.SELECT:
-                body = self.item_at(event.position().toPoint())
+                body = (self.covered_line_at(event.position().toPoint())
+                        or self.item_at(event.position().toPoint()))
                 handle = body.handle_at(body.mapFromScene(point)) if body is not None else None
                 hit = (body, handle) if handle is not None else None
             else:
@@ -748,9 +865,25 @@ class EditorView(QGraphicsView):
                 passed_over = active         # beside it: Qt must not grab it
                 active.setAcceptedMouseButtons(Qt.NoButton)
         if self.tool is Tool.SELECT:
-            super().mousePressEvent(event)
-            if passed_over is not None:
-                passed_over.setAcceptedMouseButtons(Qt.AllButtons)
+            self._over, covers = None, []
+            at = event.position().toPoint()
+            line = self.covered_line_at(at) if (
+                event.button() == Qt.LeftButton
+                and event.modifiers() == Qt.NoModifier) else None
+            if line is not None:
+                self._over = (self.item_at(at), event.position())
+                for item in self.items(at):
+                    if item is line:
+                        break
+                    covers.append((item, item.acceptedMouseButtons()))
+                    item.setAcceptedMouseButtons(Qt.NoButton)
+            try:
+                super().mousePressEvent(event)
+            finally:
+                for item, buttons in covers:
+                    item.setAcceptedMouseButtons(buttons)
+                if passed_over is not None:
+                    passed_over.setAcceptedMouseButtons(Qt.AllButtons)
             if event.button() == Qt.LeftButton:
                 self._before = {i: i.geom() for i in self.doc.selected()}
                 self._gesture_timer.start()
@@ -800,6 +933,10 @@ class EditorView(QGraphicsView):
         super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event):
+        self._release(event)
+        self._refit_if_due()
+
+    def _release(self, event):
         if event.button() == Qt.LeftButton:
             self._gesture_timer.stop()
         if self._handle_drag is not None and event.button() == Qt.LeftButton:
@@ -817,6 +954,15 @@ class EditorView(QGraphicsView):
             super().mouseReleaseEvent(event)
             if self._before is not None and event.button() == Qt.LeftButton:
                 before, self._before = self._before, None
+                over, self._over = self._over, None
+                if over is not None and (event.position() - over[1]).manhattanLength() \
+                        < QApplication.startDragDistance():
+                    # A click, not a drag: it picks the mark in front.
+                    for item, geom in before.items():
+                        if item.geom() != geom:
+                            item.set_geom(geom)
+                    self.doc.select_only([over[0]])
+                    return
                 self.doc.commit_geometry(before)
             return
         if event.button() == Qt.LeftButton and self._press is not None:
@@ -833,6 +979,22 @@ class EditorView(QGraphicsView):
                 it = it.parentItem()
             if it is not None:
                 return it
+        return None
+
+    def covered_line_at(self, pos: QPoint):
+        """The selected arrow or pen stroke under the viewport point when an
+        unselected mark lies over it there, else None. Dragging there moves
+        the line the person has just selected, not what covers it. Filled
+        marks keep the front-most rule: a label is often dragged across the
+        large, still selected box it belongs to."""
+        front = self.item_at(pos)
+        if front is None or front.isSelected() or self.doc.is_editing():
+            return None
+        point = self.mapToScene(pos)
+        for item in reversed(self.doc.selected()):
+            shape = item.line_shape()
+            if shape is not None and shape.contains(item.mapFromScene(point)):
+                return item
         return None
 
     def context_menu_at(self, pos: QPoint) -> QMenu | None:

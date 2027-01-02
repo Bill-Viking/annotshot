@@ -26,6 +26,23 @@ def settle(window, qapp, width):
         qapp.processEvents()
 
 
+def assert_strip_holds_buttons(window):
+    """Each row's strip fills its bar, so it clips no button away (s81)."""
+    faults = []
+    for bar in (window.main_bar, window.tools_bar):
+        margins = bar.layout().contentsMargins()
+        inner = bar.rect().adjusted(margins.left(), margins.top(),
+                                    -margins.right(), -margins.bottom())
+        strip = bar._contents.geometry()
+        if strip != inner:
+            faults.append((bar.objectName(), "strip", strip.getRect(), inner.getRect()))
+        for action in bar.actions():
+            if action.text() and action.isVisible():
+                if bar.widgetForAction(action).visibleRegion().isEmpty():
+                    faults.append((bar.objectName(), action.text(), "cannot be seen"))
+    assert not faults, faults
+
+
 def assert_all_buttons_visible(window):
     for bar in window.findChildren(QToolBar):
         extension = bar.findChild(QToolButton, "qt_toolbar_ext_button")
@@ -41,6 +58,7 @@ def assert_all_buttons_visible(window):
             assert widget.isVisibleTo(window), (bar.objectName(), action.text())
             assert bar.rect().contains(widget.geometry()), (
                 bar.objectName(), action.text(), widget.geometry(), bar.rect())
+    assert_strip_holds_buttons(window)
 
 
 @pytest.fixture

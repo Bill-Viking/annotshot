@@ -156,9 +156,9 @@ On **Linux**, capture keeps the frozen screen and has no capture bar: drag an ar
 
 ## The editor, row by row
 
-The Annotshot window opens in the middle of your screen at a moderate size, never full screen, and it remembers the size you leave it at. After a capture it grows to fit the picture, up to 80 % of your screen; a bigger picture scrolls or zooms inside the window.
+The Annotshot window opens in the middle of your screen at a moderate size, never full screen, and it remembers the size you leave it at. After a capture it grows to fit the picture, up to 80 % of your screen. If you maximize the editor, it stays maximized through your next capture, and closing the picture returns you to Welcome. The whole picture stays in view as you resize the window: drag the window larger to see it larger, up to 200 %, or smaller to see it smaller.
 
-The bottom of the window shows the picture's size in pixels and a zoom button. Click the percent for **Fit**, **100 %**, **200 %**, **Zoom in** or **Zoom out**. Fit uses 100 % when the picture already fits. Hold **Ctrl** and turn the mouse wheel to zoom. See **Keyboard shortcuts** for zoom keys. Zoom changes only your view.
+The bottom of the window shows the picture's size in pixels and a zoom button. It reads **Fit** while the picture follows the window. Click it for **Fit**, **100 %**, **200 %**, **Zoom in** or **Zoom out**. Once you choose a zoom, it stays the same when you resize the window. Choose **Fit** to follow the window again. Fit uses 100 % when the picture already fits. Hold **Ctrl** and turn the mouse wheel to zoom. See **Keyboard shortcuts** for zoom keys. Zoom changes only your view.
 
 ### Row 1: the picture
 
@@ -249,6 +249,7 @@ With automatic copying on, pasting marks into Annotshot puts the complete update
 - **Duplicate** (Ctrl+D): makes a copy of the selected objects, a little down and to the right, on top of everything.
 - **Front** (Ctrl+] (Right Bracket)): brings the selected objects in front of all the others.
 - **Back** (Ctrl+[ (Left Bracket)): sends them behind all the others (but always above the screenshot itself).
+- An arrow or pen stroke behind another object: click a part you can see to select it. It then shows faintly through the object in front, and you can drag it from there too. Choose **Front** to keep it on top.
 - **Delete**: removes the selected objects. The default key is **Delete** on Windows and **Forward Delete** on a Mac.
 
 All four can be undone. With nothing selected, these commands are unavailable and their hint says **Select an object first**. While you type, press the Delete key to edit your text or click **Delete** to remove the selected object.
@@ -307,7 +308,7 @@ The Save window tries the folder where you last saved. It suggests the picture�
 
 If the picture already has an editable file, saving another `.annotshot` file makes a separate copy. Later edits still save to the original file. To continue editing the new copy, open it with **Open…**.
 
-With the default shortcuts, **Ctrl+S** (Mac: **Command+S**) saves changes to the current editable file. If the picture has no editable file, it opens the Save window. Click **Save…** or press **Ctrl+Shift+S** (Mac: **Shift+Command+S**) to choose a file.
+With the default shortcuts, **Ctrl+S** (Mac: **Command+S**) saves changes to the current editable file. If you press it in the first moments after a capture, Annotshot saves as soon as the capture is in Recent captures. If the picture has no editable file, it opens the Save window. Click **Save…** or press **Ctrl+Shift+S** (Mac: **Shift+Command+S**) to choose a file.
 
 When a picture has no editable file, a `*` in its title means it has changes you have neither saved nor explicitly copied with **Copy image**. Annotshot asks about those changes before you close or replace the picture.
 

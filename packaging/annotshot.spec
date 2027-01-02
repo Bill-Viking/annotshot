@@ -106,12 +106,44 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tkinter", "pytest"],
+    # The app has no network code. This leaves out Qt's network module with
+    # its TLS and connection plugins; without_network() drops the rest.
+    excludes=["tkinter", "pytest", "PySide6.QtNetwork"],
     noarchive=False,
 )
 if not any(entry[0] == "annotshot-build.txt" for entry in a.datas):
     raise RuntimeError("build stamp was not bundled by Analysis")
+
+
+def without_network(toc):
+    """Drop Qt's network library and the two plugins that still ask for it:
+    touch tables that report over the network, and a remote display."""
+    drop = ("qtnetwork", "qt6network", "qtuiotouchplugin", "qvnc")
+    return [entry for entry in toc
+            if not any(name in entry[0].lower() for name in drop)]
+
+
+a.binaries, a.datas = without_network(a.binaries), without_network(a.datas)
 pyz = PYZ(a.pure)
+
+# What Windows shows under Properties, Details, and what a deployment tool
+# reads to tell one version of the program from the next.
+version_file = None
+if sys.platform == "win32":
+    numbers = tuple(int(n) for n in VERSION.split(".")) + (0,)
+    with open(at("annotshot", "help.py"), encoding="utf-8") as f:
+        publisher = re.search(r'^PUBLISHER = "([^"]+)"', f.read(), re.M).group(1)
+    strings = {"CompanyName": publisher, "FileDescription": "Annotshot",
+               "FileVersion": VERSION, "InternalName": "Annotshot",
+               "OriginalFilename": "Annotshot.exe", "ProductName": "Annotshot",
+               "ProductVersion": VERSION}
+    fields = ", ".join(f"StringStruct({k!r}, {v!r})" for k, v in strings.items())
+    version_file = Path(_stamp_dir.name) / "version-info.txt"
+    version_file.write_text(
+        f"VSVersionInfo(ffi=FixedFileInfo(filevers={numbers}, prodvers={numbers}),"
+        f" kids=[StringFileInfo([StringTable('040904B0', [{fields}])]),"
+        " VarFileInfo([VarStruct('Translation', [1033, 1200])])])\n",
+        encoding="utf-8")
 
 exe = EXE(
     pyz,
@@ -130,6 +162,7 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon=icon,
+    version=str(version_file) if version_file else None,
 )
 
 coll = COLLECT(

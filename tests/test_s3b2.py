@@ -235,8 +235,7 @@ def test_both_windows_roads_lead_with_the_box_and_hold_the_picture_spot(which):
     text = _manual() if which == "manual" else _public_readme()
     pic = "windows-protected.png" if which == "manual" \
         else "docs/windows-protected.png"
-    mac_heading = "### macOS" if which == "manual" else "### macOS — four steps"
-    win = text[text.index("### Windows (10 and 11)"):text.index(mac_heading)]
+    win = text[text.index("### Windows (10 and 11)"):text.index("### macOS")]
     roads = win.split("#### ")[1:]
     assert [r.splitlines()[0].split(" — ")[0] for r in roads] == [
         "The installer", "The zip", "For IT departments: the MSI"]

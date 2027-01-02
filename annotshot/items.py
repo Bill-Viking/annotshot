@@ -334,6 +334,15 @@ class BaseItem(QGraphicsItem):
             path = path.united(handles)
         return path
 
+    def line_shape(self) -> QPainterPath | None:
+        """Where a line can be picked up under other marks; None for marks
+        that cover an area."""
+        return None
+
+    def hides_below(self) -> bool:
+        """Whether this mark's body covers the marks beneath it."""
+        return QColor(self.props.get("fill_color", "#00FFFFFF")).alpha() > 0
+
     def paint_selection(self, p: QPainter) -> None:
         if not self.isSelected() or self._rendering():
             return
@@ -1098,6 +1107,9 @@ class HighlightItem(BaseItem):
             value = color_hex(c)
         return value
 
+    def hides_below(self) -> bool:
+        return False                      # what is under it reads through
+
     def paint(self, p: QPainter, option, widget=None):
         p.save()
         p.setCompositionMode(QPainter.CompositionMode_Multiply)
@@ -1296,6 +1308,9 @@ class ArrowItem(BaseItem):
             out = out.united(head)
         return out
 
+    def line_shape(self) -> QPainterPath:
+        return self.shape()               # the shaft, the head, both handles
+
     def paint(self, p: QPainter, option, widget=None):
         color = QColor(self.props["stroke_color"])
         if color.alpha():
@@ -1409,12 +1424,16 @@ class PenItem(BaseItem):
     def _stroke_margin(self) -> float:
         return float(self.props["stroke_width"]) / 2 + 1
 
-    def body_shape(self) -> QPainterPath:
+    def line_shape(self) -> QPainterPath:
+        """The stroke alone, without the box a selected stroke drags by."""
         stroker = QPainterPathStroker()
         stroker.setWidth(max(10.0, float(self.props["stroke_width"]) + 6))
         stroker.setCapStyle(Qt.RoundCap)
         stroker.setJoinStyle(Qt.RoundJoin)
-        out = stroker.createStroke(self.path())
+        return stroker.createStroke(self.path())
+
+    def body_shape(self) -> QPainterPath:
+        out = self.line_shape()
         if self.isSelected():               # a selected stroke drags by its box
             out.addRect(self.rect)
         return out

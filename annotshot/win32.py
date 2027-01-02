@@ -22,6 +22,10 @@ dwmapi = ctypes.WinDLL("dwmapi")
 shell32 = ctypes.WinDLL("shell32")
 
 GWL_EXSTYLE = -20
+GWL_STYLE = -16
+WS_MAXIMIZEBOX = 0x00010000
+# No size, move, order or activation: only the frame is worked out again.
+SWP_FRAME_ONLY = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020
 WS_EX_TOOLWINDOW = 0x00000080
 DWMWA_TRANSITIONS_FORCEDISABLED = 3
 DWMWA_EXTENDED_FRAME_BOUNDS = 9
@@ -46,6 +50,12 @@ user32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
 user32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
 user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.GetWindowLongW.restype = wintypes.LONG
+user32.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
+user32.SetWindowLongW.restype = wintypes.LONG
+user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int,
+                                ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                                wintypes.UINT]
+user32.SetWindowPos.restype = wintypes.BOOL
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
 user32.EnumDisplayMonitors.argtypes = [wintypes.HDC, ctypes.c_void_p,
                                        MONITORENUMPROC, wintypes.LPARAM]
@@ -62,6 +72,20 @@ dwmapi.DwmFlush.restype = ctypes.c_long
 kernel32.GetConsoleWindow.restype = wintypes.HWND
 shell32.SetCurrentProcessExplicitAppUserModelID.argtypes = [wintypes.LPCWSTR]
 shell32.SetCurrentProcessExplicitAppUserModelID.restype = ctypes.c_long
+
+
+def set_maximize_box(hwnd: int, wanted: bool) -> bool:
+    """Give this window the title bar's maximize box, or take it away.
+    Only that one style bit changes. True when it had to change."""
+    style = user32.GetWindowLongW(hwnd, GWL_STYLE)
+    if not style:
+        return False        # the read failed: never write a style built from 0
+    new = style | WS_MAXIMIZEBOX if wanted else style & ~WS_MAXIMIZEBOX
+    if new == style:
+        return False
+    user32.SetWindowLongW(hwnd, GWL_STYLE, new)
+    user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAME_ONLY)
+    return True
 
 
 def disable_window_transitions(hwnd: int) -> bool:

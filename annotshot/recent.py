@@ -2308,6 +2308,12 @@ class RecentStore:
         Report each through expiry_notice, or a RuntimeWarning without one.
         Publication/receipt failures still raise and never rotate.
         """
+        # One filing at a time, from publication to the end of its clean-up,
+        # as it always has. Only filing takes this lock. The window never does.
+        with _FILING:
+            return self._file(image, when, path, keep=keep, expiry_notice=expiry_notice)
+
+    def _file(self, image, when, path, *, keep, expiry_notice):
         count = self.keep if keep is None else keep
         if type(count) is not int or not 1 <= count <= 100:
             raise OSError("Recent keeping is paused or off")
@@ -2350,22 +2356,26 @@ class RecentStore:
                     except OSError as error:
                         raise OSError(f'incomplete filing: {error}; retained work, if any: {stage.folder}') from error
                 root.check()
-                notices = []
-                try:
-                    self.prune(keep=count, arrival=path, strict=True,
-                               directory_identity=root.identity,
-                               retained_notice=notices.append)
-                except OSError as error:
-                    notices.append(f'Capture kept in Recent captures; older captures could not be removed: {error}')
-                if notices:
-                    notice = ' '.join(notices)
-                    if expiry_notice is not None:
-                        expiry_notice(notice)
-                    else:
-                        warnings.warn(notice, RuntimeWarning)
-            return path
+                directory = root.identity
         finally:
             self.release(path)
+        # Filed. Cleaning up older pictures is separate work: it takes
+        # the lock one picture at a time, and nothing that waits for this
+        # capture waits for it.
+        notices = []
+        try:
+            self.prune(keep=count, arrival=path, strict=True,
+                       directory_identity=directory,
+                       retained_notice=notices.append)
+        except OSError as error:
+            notices.append(f'Capture kept in Recent captures; older captures could not be removed: {error}')
+        if notices:
+            notice = ' '.join(notices)
+            if expiry_notice is not None:
+                expiry_notice(notice)
+            else:
+                warnings.warn(notice, RuntimeWarning)
+        return path
 
     def _proven(self, root, path):
         """Missing/stale records grant nothing; unreadable records fail closed."""
@@ -2380,7 +2390,7 @@ class RecentStore:
         pixels, info = root.read(path.name)
         return receipt == _fingerprint(path.name, pixels, info)
 
-    def _expiry_order(self, *, retained_notice=None):
+    def _expiry_order(self, *, retained_notice=None, edited=None):
         """Usual discovery order, restricted to stems with proof on disk."""
         with _Root(self.folder) as root:
             retained = _recover(root)
@@ -2412,6 +2422,8 @@ class RecentStore:
                 edits = [p for p in regular if p.suffix.lower() == EDITABLE]
                 if edits:
                     ordered.append(pngs[0] if pngs else edits[0])
+                    if edited is not None:
+                        edited.add(ordered[-1])
                 elif pngs and any(self._proven(root, p) for p in pngs):
                     ordered.append(pngs[0])
             return sorted(ordered, key=lambda p: (
@@ -2439,17 +2451,40 @@ class RecentStore:
         gone = []
         notices = []
         try:
+            _IO_LOCK.give_way()
             with _IO_LOCK, _Root(self.folder, directory_identity) as root:
-                ordered = self._expiry_order(retained_notice=retained_notice)
+                edited = set()
+                ordered = self._expiry_order(retained_notice=retained_notice, edited=edited)
                 if arrival is not None:
+                    # A filing removes older pictures only while its own
+                    # capture is still here. If another running copy has
+                    # already removed it as the older one, that copy's count
+                    # stands and this filing removes nothing.
+                    try:
+                        root.stat(arrival.name)
+                    except FileNotFoundError:
+                        return gone
                     # Only this filing promotes the actual arrival, never its
                     # clock or suffix. Discovery itself is left unchanged.
                     ordered = [arrival] + [p for p in ordered if p != arrival]
-                selected = [(p, root.stat(p.name)) for p in ordered[count:]]
-                for old, expected in selected:
+                # A picture with an editable copy is never removed. It keeps
+                # its place in the count and is never claimed.
+                selected = [(p, root.stat(p.name)) for p in ordered[count:]
+                            if p not in edited]
+                directory_identity = root.identity
+            for old, expected in selected:
+                # One picture, one hold. Nothing crosses the gap: no
+                # claim, stage, pin or folder handle. A waiting thread goes first.
+                _IO_LOCK.give_way()
+                with _IO_LOCK, _Root(self.folder, directory_identity) as root:
                     claim = None
                     try:
                         claim = _claim(root, old)  # exclusive across processes
+                        if arrival is not None:
+                            try:
+                                root.stat(arrival.name)
+                            except FileNotFoundError:
+                                break      # our own capture has gone: remove no more
                         if self._expiry_candidate(root, old, expected):
                             # Hold the proven inode open until the moved entry
                             # has been verified and erased in private staging.
@@ -2623,10 +2658,43 @@ class RecentStore:
         return gone
 
 
+class _IoLock:
+    """The module's one re-entrant lock. It counts the threads that wait for
+    it, so a long job can let them in between two steps."""
+
+    def __init__(self):
+        self._lock = threading.RLock()
+        self._state = threading.Condition(threading.Lock())
+        self._waiting = 0
+
+    def __enter__(self):
+        if not self._lock.acquire(blocking=False):
+            with self._state:
+                self._waiting += 1
+            try:
+                self._lock.acquire()
+            finally:
+                with self._state:
+                    self._waiting -= 1
+                    self._state.notify_all()
+        return self
+
+    def __exit__(self, *_):
+        self._lock.release()
+
+    def give_way(self):
+        """Call while holding nothing. Returns when no thread waits for the
+        lock: one that was waiting has it now or has had it. Never waits
+        longer than a quarter of a second."""
+        with self._state:
+            self._state.wait_for(lambda: not self._waiting, timeout=0.25)
+
+
 _RESERVED: set[str] = set()
 _RESERVATIONS: dict[str, tuple] = {}
 _RESERVATION_OWNERS: dict[str, _Claim] = {}
-_IO_LOCK = threading.RLock()
+_IO_LOCK = _IoLock()
+_FILING = threading.RLock()
 _WRITER: QThreadPool | None = None
 
 

@@ -115,6 +115,7 @@ atexit.register(_release_clipboard_image)
 
 CURRENT_KEY = "recent/current"      # retained record, ignored at launch
 AUTOSAVE_FAILED = "Could not keep your changes to this picture: {why}"
+SAVE_WAITING = "Saving as soon as this capture is in Recent captures…"
 CLOSE_SAVE_FAILED = (
     "Your last changes to this picture could not be kept ({why}).\n\n"
     "Save a copy somewhere else, or discard those changes.")
@@ -999,6 +1000,21 @@ class FitBar(QToolBar):
             self.setFixedHeight(height)
             self.updateGeometry()
 
+    def _seat(self) -> None:
+        """The strip fills the bar inside the layout's margins.
+
+        _flow sets this bar's own height. When that happens while the window
+        is hidden, Qt does not lay the bar out again, and the strip keeps an
+        earlier, shorter rectangle that clips every button.
+        ASSUMES: the bar is not movable and the strip is the layout's only
+        item, so this is the rectangle Qt's own layout gives it.
+        """
+        margins = self.layout().contentsMargins()
+        inner = self.rect().adjusted(margins.left(), margins.top(),
+                                     -margins.right(), -margins.bottom())
+        if inner.isValid() and self._contents.geometry() != inner:
+            self._contents.setGeometry(inner)
+
     def fit(self, width: int) -> None:
         if self._fitting or not self._levels:
             return
@@ -1019,6 +1035,7 @@ class FitBar(QToolBar):
                              len(needs) - 1)
                 self._apply_level(level)
             self._flow(width)
+            self._seat()
         finally:
             self._fitting = False
 
@@ -1116,7 +1133,6 @@ class MainWindow(QMainWindow):
             lambda: self.tool_actions[self.view.tool].setChecked(True))
         self.zoom_label, self.size_label = QToolButton(), QLabel()
         self.zoom_label.setObjectName("zoomButton")
-        self.zoom_label.setToolTip("Zoom")
         self.zoom_label.setPopupMode(QToolButton.InstantPopup)
         zoom_menu = QMenu(self.zoom_label)
         for action in (self.a_fit, self.a_zoom100, self.a_zoom200,
@@ -1126,8 +1142,8 @@ class MainWindow(QMainWindow):
         bar = self.statusBar()
         bar.addPermanentWidget(self.size_label)
         bar.addPermanentWidget(self.zoom_label)
-        self.view.zoomChanged.connect(
-            lambda z: self.zoom_label.setText(f"{round(z * 100)} %"))
+        self.view.zoomChanged.connect(self._show_zoom)
+        self._show_zoom(self.view.zoom)
         self.view.menu_actions = self.menu_actions
         self._failure_status_doc = None
         self._autosave_timer = QTimer(self)
@@ -1214,6 +1230,7 @@ class MainWindow(QMainWindow):
             if not was_visible:
                 self.hide()
         self.setFixedSize(640, 430)
+        self._maximize_box(False)
         frame = self.frameGeometry()
         frame.moveCenter(area.center())
         self.move(frame.topLeft())
@@ -1241,6 +1258,18 @@ class MainWindow(QMainWindow):
         self._picture_actions(True)
         self._sync_undo()
         self.view.setFocus()
+        self._maximize_box(True)
+
+    def _maximize_box(self, wanted: bool) -> None:
+        """Windows: the editor has the title bar's maximize box and Welcome
+        has not. Qt decides the box once, when the native window is made,
+        and leaves it out under Welcome's fixed size. Lifting the size later
+        does not bring it back, so it is set here. Before the native
+        window exists there is nothing to set: Qt decides rightly then."""
+        if QGuiApplication.platformName() != "windows" or self.windowHandle() is None:
+            return
+        from . import win32
+        win32.set_maximize_box(int(self.winId()), wanted)
 
     def _apply_floor(self, area: QRect) -> None:
         floor = MIN_SIZE.boundedTo(self._cap(area))
@@ -1593,6 +1622,8 @@ class MainWindow(QMainWindow):
                 return False
         if getattr(doc, '_leave_generation', -1) == doc.changes:
             return False  # this exact step was saved as a copy or discarded
+        if getattr(doc, '_deciding', False):
+            return False  # the question about this picture is on screen
         if not doc.path:
             return False
         if doc.is_editing():
@@ -1637,6 +1668,13 @@ class MainWindow(QMainWindow):
                 self._failure_status_doc = None
         if (shiboken6.isValid(doc) and doc.path == path and doc.changes == gen
                 and not getattr(getattr(doc, '_recent_source', None), 'conflicted', False)):
+            if getattr(doc, '_save_asked', False):
+                # Save was pressed while this capture was still being filed,
+                # and this write is the picture as it is now: its answer.
+                doc._save_asked = False
+                if doc is self.doc:
+                    self._remember("project", path)
+                    self._action_status(f"Saved {Path(path).name}", 3000)
             # An earlier failure can return its hold after this snapshot
             # was queued. Only the latest successful save covers that hold.
             # A newer edit still needs its own protection until it lands.
@@ -1682,6 +1720,14 @@ class MainWindow(QMainWindow):
             doc.written = -1
         if gen == getattr(doc, '_last_write_gen', gen):
             self._show_keep_failed(doc, why, gen)
+            if getattr(doc, '_save_asked', False):
+                if getattr(doc.last_write, 'waiting_for_capture', False):
+                    # Nothing has failed: the capture is still being filed
+                    # and the Save that was asked for is still coming.
+                    self.statusBar().showMessage(SAVE_WAITING, 10000)
+                else:
+                    # A true failure is that Save's answer: the line above.
+                    doc._save_asked = False
             self._retry_after_filing(doc)
         if self._restart_pending and self._restart_save == key:
             self._restart_pending = False
@@ -1741,6 +1787,12 @@ class MainWindow(QMainWindow):
         if doc.path and self.recent_store.owns(doc.path):
             # The worker's signal may still be queued when its keys retire.
             self.recent.refresh_one(doc.path)
+        if shiboken6.isValid(doc):
+            # A Save that waited for one of those writes will not hear from
+            # it any more: the ask retires with the keys.
+            doc._save_asked = False
+            if doc is self.doc and self.statusBar().currentMessage() == SAVE_WAITING:
+                self.statusBar().clearMessage()
         return True
 
     def _action_status(self, message, timeout=3000):
@@ -2804,6 +2856,15 @@ class MainWindow(QMainWindow):
             action.setEnabled(enabled)
             self._retip(action)
 
+    def _show_zoom(self, zoom: float) -> None:
+        """The percent, and whether the picture follows the window."""
+        percent = f"{round(zoom * 100)} %"
+        following = self.view.following
+        self.zoom_label.setText(f"Fit · {percent}" if following else percent)
+        self.zoom_label.setToolTip(
+            "Zoom — the picture follows the window's size" if following
+            else "Zoom — choose Fit to follow the window's size again")
+
     def expand_canvas(self):
         if self.state_name != "editor" or self.view.gesture_pending():
             return
@@ -3372,11 +3433,20 @@ class MainWindow(QMainWindow):
         ed.setTextCursor(cursor)
         return True
 
+    def _end_gesture(self) -> None:
+        """A command reads or changes the document only between gestures. An
+        unfinished drag ends first, exactly as Escape ends it: the marks go
+        back where they were and nothing is recorded."""
+        if self.view.gesture_pending():
+            self.view.cancel_gesture()
+
     def undo(self) -> None:
+        self._end_gesture()
         if not self._typing(redo=False):
             self.undo_group.undo()
 
     def redo(self) -> None:
+        self._end_gesture()
         if not self._typing(redo=True):
             self.undo_group.redo()
 
@@ -3385,12 +3455,15 @@ class MainWindow(QMainWindow):
         self.doc.duplicate(self.doc.selected())
 
     def bring_to_front(self) -> None:
+        self._end_gesture()
         self.doc.bring_to_front(self.doc.selected())
 
     def send_to_back(self) -> None:
+        self._end_gesture()
         self.doc.send_to_back(self.doc.selected())
 
     def delete_selected(self) -> None:
+        self._end_gesture()
         self.doc.end_text_edit()
         self.doc.remove_items(self.doc.selected())
 
@@ -3747,6 +3820,7 @@ class MainWindow(QMainWindow):
         """Save…: a plain Ctrl+S saves an editable file the document already
         has, without asking; otherwise (the button, Ctrl+Shift+S, no file
         yet) the Save dialog."""
+        self._end_gesture()
         key = self.a_save.take_key()
         self.doc.end_text_edit(fit=True)
         first = self.a_save.shortcuts()[:1]
@@ -3758,6 +3832,7 @@ class MainWindow(QMainWindow):
         """The Save dialog. A picture type saves the picture with every edit;
         the .annotshot type saves the editable file. The chosen type wins over a
         typed extension; the last type chosen is preselected next time."""
+        self._end_gesture()
         self.doc.end_text_edit(fit=True)
         return self._save_dialog(self.doc)
 
@@ -4014,6 +4089,9 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Saved {Path(path).name}", 3000)
             return True
         doc.end_text_edit()
+        done = getattr(getattr(doc, '_recent_source', None), 'filing_done', None)
+        if own and self.is_recent_doc() and done is not None and not done.is_set():
+            return self._save_when_filed(doc)
         try:
             self._autosave_timer.stop()
             if not recent.writer().waitForDone(5000):
@@ -4040,12 +4118,46 @@ class MainWindow(QMainWindow):
                 self._detach_recent_conflict(self.doc, path, str(e))
             self._warn(f"Could not save the editable file:\n{e}")
             return False
+        # The restart waits for one write. Only a Save of that very step that
+        # finds the write still on its way may answer for it. A write that
+        # went missing earlier, with its capture, is not this Save's.
+        answers_restart = (own and self._restart_pending
+                           and self._restart_save == (doc, doc.changes, doc.path)
+                           and self._restart_save in self._save_jobs)
         if not self._copy_saved(doc):
             return False
         self._remember("project", path)
         self.update_title()
         self._action_status(f"Saved {Path(path).name}", 3000)
+        if answers_restart and self._restart_save not in self._save_jobs:
+            # This Save retired that write, and a signal still queued for
+            # it is now ignored. The step is on disk: the restart goes on,
+            # once.
+            self._restart_save = None
+            self._save_before_permission_restart()
         return True
+
+    def _save_when_filed(self, doc) -> bool:
+        """Save, asked while the capture itself is still being filed. Nothing
+        has failed and nothing is saved yet. There is one road for a write
+        that has to wait for the filing, the automatic save's: its writer
+        waits, `_retry_after_filing` tries again, and Discard, the question
+        on leaving and the restart already know it. Save hands it this step
+        and remembers only that the person asked. `_autosaved` says "Saved"
+        when the picture as it is then is on disk.
+
+        ASSUMES: every write of an open Recent capture, other than the Save
+        that runs at once, starts in autosave_now, and every end of waiting
+        for one (Discard, a saved copy, a detach, closing, a new picture)
+        passes _release_recent_edits."""
+        doc._leave_generation = -1      # an explicit Save takes back a Discard
+        if (doc, doc.changes, doc.path) not in self._save_jobs:
+            doc.written = -1            # no write of this step is on its way
+            if not self.autosave_now():
+                return False            # the hold could not be taken: it said why
+        doc._save_asked = True
+        self.statusBar().showMessage(SAVE_WAITING, 10000)
+        return False
 
     def open_project(self) -> None:
         """Open…: the discard question, then the Open window. A file chosen
@@ -4146,8 +4258,17 @@ class MainWindow(QMainWindow):
             if doc.path and doc.last_write is not None and doc.last_write.error is None:
                 why = None  # a successful retry supersedes the displayed failure
         if why is not None:
-            answer = self._ask_failed_write(why)
+            # No write of this picture while the person decides: the
+            # retry after filing and a loss of focus both pass autosave_now.
+            before, doc._deciding = getattr(doc, '_deciding', False), True
+            try:
+                answer = self._ask_failed_write(why)
+            finally:
+                doc._deciding = before
             if answer == 'cancel' or (answer == 'save' and not self.save_as()):
+                # Staying. A write that only waited for the filing goes on,
+                # also when the filing ended under the question.
+                self._retry_after_filing(doc)
                 return False
             if not self._release_recent_edits(doc):
                 return False
@@ -4293,7 +4414,11 @@ class MainWindow(QMainWindow):
     def fit_to_picture(self, area: QRect | None = None) -> None:
         """After a capture: size the window to show the picture at 100 %
         (capped at SCREEN_SHARE of the screen's free area; a larger picture
-        is then zoomed to fit), centered."""
+        is then zoomed to fit), centered. A maximized or full-screen window
+        is the person's choice: it stays, and only the picture refits."""
+        if self.isMaximized() or self.isFullScreen():
+            self.view.fit_after_resize()
+            return
         area = area or self._screen_area()
         img = self.doc.base.size()
         dpr = max(1.0, self.devicePixelRatioF())
